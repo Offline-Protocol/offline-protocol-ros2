@@ -71,6 +71,10 @@ jobs:
             -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs \
             opros2:${{ matrix.distro }} \
             bash -c "cd /ws/src/offline_protocol_ros2 && python3 -m pytest -v -s -p no:cacheprovider test/unit test/sdk test/integration"
+      - name: README quickstart, run with the ros2 CLI
+        run: |
+          docker run --rm opros2:${{ matrix.distro }} \
+            bash -c "cd /ws/src/offline_protocol_ros2 && bash test/quickstart_smoke.sh"
       - name: Package the colcon install space
         run: |
           name=offline-protocol-ros2-${GITHUB_REF_NAME#v}-${{ matrix.distro }}-linux-${{ matrix.arch }}

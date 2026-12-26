@@ -25,6 +25,7 @@ setup(
         "console_scripts": [
             "bridge = offline_protocol_ros2.bridge_node:main",
             "identity = offline_protocol_ros2.identity:main",
+            "quickstart = offline_protocol_ros2.quickstart:main",
         ],
     },
 )
