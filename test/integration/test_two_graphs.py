@@ -32,7 +32,7 @@ pytest.importorskip("offline_protocol_sdk")
 import yaml  # noqa: E402
 from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
-from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from sensor_msgs.msg import LaserScan  # noqa: E402
 from std_msgs.msg import Int32, String  # noqa: E402
 
@@ -85,6 +85,7 @@ class Graph:
         self.exe = SingleThreadedExecutor(context=self.ctx)
         self.exe.add_node(self.node)
         self.received: Dict[str, List[Any]] = {}
+        self._arrivals: Dict[str, Dict[str, float]] = {}
         self.lock = threading.Lock()
         self.status: Dict[str, Any] = {}
         self._pubs: Dict[str, Any] = {}
@@ -105,20 +106,31 @@ class Graph:
         except ValueError:
             pass
 
-    def listen(self, topic: str, cls, cb=None, best_effort: bool = False) -> None:
+    def listen(self, topic: str, cls, cb=None, best_effort: bool = False,
+               transient_local: bool = False) -> None:
         qos = QoSProfile(depth=100)
         if best_effort:
             qos.reliability = ReliabilityPolicy.BEST_EFFORT
+        if transient_local:
+            qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
 
         def record(msg, topic=topic):
+            now = time.monotonic()
             with self.lock:
                 self.received.setdefault(topic, []).append(msg)
+                data = getattr(msg, "data", None)
+                if isinstance(data, str):
+                    self._arrivals.setdefault(topic, {}).setdefault(data, now)
 
         self._subs.append(self.node.create_subscription(cls, topic, cb or record, qos))
 
     def got(self, topic: str) -> List[Any]:
         with self.lock:
             return list(self.received.get(topic, []))
+
+    def arrivals(self, topic: str) -> Dict[str, float]:
+        with self.lock:
+            return dict(self._arrivals.get(topic, {}))
 
     def publisher(self, topic: str, cls):
         if topic not in self._pubs:
@@ -184,8 +196,11 @@ A_TOPICS = [
 ]
 
 B_TOPICS = [
+    # transient_local so messages published by a freshly restarted bridge
+    # reach subscribers that match its new publisher a moment later.
     {"topic": "/chatter", "type": "std_msgs/msg/String", "direction": "in",
-     "delivery": "reliable", "max_rate_hz": 100},
+     "delivery": "reliable", "max_rate_hz": 100,
+     "qos": {"reliability": "reliable", "durability": "transient_local", "depth": 50}},
     {"topic": "/pose", "type": "geometry_msgs/msg/PoseStamped", "direction": "in",
      "max_rate_hz": 100},
     {"topic": "/scan", "type": "sensor_msgs/msg/LaserScan", "direction": "in",
@@ -277,6 +292,14 @@ class Bridges:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(10)
 
+    def alive(self) -> bool:
+        """Fails at once if a bridge process has exited."""
+        for which, proc in self.procs.items():
+            code = proc.poll()
+            if code is not None:
+                raise AssertionError(f"bridge {which} exited with code {code}\n{self.dump()}")
+        return True
+
     def dump(self) -> str:
         parts = []
         for which, path in self.logs.items():
@@ -307,10 +330,10 @@ def world():
     try:
         bridges.start("a")
         bridges.start("b")
-        until(lambda: ga.link_up() and gb.link_up(), LINK_TIMEOUT,
+        until(lambda: bridges.alive() and ga.link_up() and gb.link_up(), LINK_TIMEOUT,
               "bridges linked over Offline Protocol", bridges.dump)
         # Listeners on B (and A) for everything the tests check.
-        gb.listen("/robot_a/chatter", String)
+        gb.listen("/robot_a/chatter", String, transient_local=True)
         gb.listen("/robot_a/pose", PoseStamped)
         gb.listen("/robot_a/scan", LaserScan)
         gb.listen("/robot_a/big", String)
@@ -518,6 +541,25 @@ def test_both_directions_without_loops(world):
     assert [m.data for m in gb.got("/both")].count("pong-once") == 1
 
 
+def test_latency_through_two_bridges_on_loopback(world):
+    """Measures publish-to-receive time through both bridges (one process
+    clock, so no skew). Reported in the log; the bound is loose on purpose."""
+    _, ga, gb = world
+    ga.publisher("/chatter", String)
+    stamps = {}
+    for i in range(40):
+        key = f"latency {i}"
+        stamps[key] = time.monotonic()
+        ga.publish("/chatter", String(data=key))
+        time.sleep(0.1)
+    until(lambda: set(stamps) <= {m.data for m in gb.got("/robot_a/chatter")}, 30, "latency probes")
+    arrivals = gb.arrivals("/robot_a/chatter")
+    lat = sorted((arrivals[k] - stamps[k]) * 1000 for k in stamps)
+    p50, p95 = lat[len(lat) // 2], lat[int(len(lat) * 0.95) - 1]
+    print(f"\nLATENCY reliable String via two bridges, loopback: p50 {p50:.1f} ms, p95 {p95:.1f} ms, max {lat[-1]:.1f} ms")
+    assert p50 < 500
+
+
 def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
     bridges, ga, gb = world
     zero_before = len([m for m in ga.got("/cmd_vel") if m.linear.x == 0.0 and m.angular.z == 0.0])
@@ -547,12 +589,22 @@ def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
         ga.publish("/chatter", String(data=f"while you were away {i}"))
         time.sleep(0.1)
     time.sleep(1.0)
+    old_boot = gb.status.get("boot")
     bridges.start("b")
-    until(lambda: ga.link_up() and gb.link_up(), LINK_TIMEOUT, "link back up", bridges.dump)
+    until(lambda: bridges.alive() and gb.status.get("boot") not in (None, old_boot)
+          and ga.link_up() and gb.link_up(), LINK_TIMEOUT, "link back up", bridges.dump)
+    # The restarted bridge received and published them...
+    until(lambda: gb.topic("/chatter").get("published", 0) >= 3, 60,
+          "queued reliable messages published by the restarted bridge",
+          lambda: json.dumps([ga.status, gb.status], indent=1) + bridges.dump())
+    # ...and they reached a subscriber in graph B. Order across a reconnect
+    # is not guaranteed by the SDK, so compare as a set.
+    wanted = {f"while you were away {i}" for i in range(3)}
     until(
-        lambda: [m.data for m in gb.got("/robot_a/chatter")][-3:]
-        == [f"while you were away {i}" for i in range(3)],
-        60, "queued reliable messages delivered after reconnect", bridges.dump,
+        lambda: wanted <= {m.data for m in gb.got("/robot_a/chatter")},
+        30, "queued reliable messages received in graph B",
+        lambda: repr([m.data for m in gb.got("/robot_a/chatter")]) + "\n"
+        + json.dumps(gb.status, indent=1),
     )
     # And live traffic flows again.
     msg = PoseStamped()

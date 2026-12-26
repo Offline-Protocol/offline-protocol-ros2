@@ -65,30 +65,30 @@ class BridgeNode(Node):
         if not path:
             raise ConfigError("parameter config_file is required")
         self.cfg = load_config(path)
-        self._types: Dict[str, type] = {}
+        self._bridge_types: Dict[str, type] = {}
         for t in self.cfg.topics:
             try:
-                self._types[t.topic] = get_message(t.type)
+                self._bridge_types[t.topic] = get_message(t.type)
             except (AttributeError, ModuleNotFoundError, ValueError) as exc:
                 raise ConfigError(f"topic {t.topic}: cannot load message type {t.type}: {exc}")
 
         self.core = BridgeCore(
             self.cfg,
-            publish=self._publish,
-            validate=self._validate,
-            publish_zero=self._publish_zero,
+            publish=self._bridge_publish,
+            validate=self._bridge_validate,
+            publish_zero=self._bridge_publish_zero,
         )
-        self._publishers: Dict[str, object] = {}
-        self._subs = []
+        self._bridge_pubs: Dict[str, object] = {}
+        self._bridge_subs = []
         for t in self.cfg.topics:
-            cls = self._types[t.topic]
+            cls = self._bridge_types[t.topic]
             if t.receives:
                 for peer in self.cfg.topic_peers(t):
                     local = self.cfg.local_inbound_name(t, peer)
-                    if local not in self._publishers:
-                        self._publishers[local] = self.create_publisher(cls, local, _qos(t, "pub"))
+                    if local not in self._bridge_pubs:
+                        self._bridge_pubs[local] = self.create_publisher(cls, local, _qos(t, "pub"))
             if t.sends:
-                self._subs.append(
+                self._bridge_subs.append(
                     self.create_subscription(
                         cls,
                         t.topic,
@@ -97,7 +97,7 @@ class BridgeNode(Node):
                         raw=True,
                     )
                 )
-        self._status_pub = self.create_publisher(String, self.cfg.status_topic, 10)
+        self._bridge_status_pub = self.create_publisher(String, self.cfg.status_topic, 10)
         address = self.core.start()
         self.get_logger().info(
             f"bridge {self.cfg.name} up as {address}; "
@@ -105,30 +105,30 @@ class BridgeNode(Node):
             f"{sum(t.receives for t in self.cfg.topics)} inbound topics, "
             f"{len(self.cfg.peers)} peers"
         )
-        self.create_timer(self.cfg.status_period_s, self._publish_status)
+        self.create_timer(self.cfg.status_period_s, self._bridge_publish_status)
 
     # Called on the mesh thread. rclpy publishers are safe to use from
     # another thread than the executor's.
-    def _publish(self, local: str, topic: TopicConfig, data: bytes) -> None:
-        self._publishers[local].publish(data)
+    def _bridge_publish(self, local: str, topic: TopicConfig, data: bytes) -> None:
+        self._bridge_pubs[local].publish(data)
 
-    def _validate(self, topic: TopicConfig, data: bytes) -> bool:
+    def _bridge_validate(self, topic: TopicConfig, data: bytes) -> bool:
         try:
-            deserialize_message(data, self._types[topic.topic])
+            deserialize_message(data, self._bridge_types[topic.topic])
             return True
         except Exception:
             return False
 
-    def _publish_zero(self, local: str, topic: TopicConfig) -> None:
-        msg = self._types[topic.topic]()
-        self._publishers[local].publish(serialize_message(msg))
+    def _bridge_publish_zero(self, local: str, topic: TopicConfig) -> None:
+        msg = self._bridge_types[topic.topic]()
+        self._bridge_pubs[local].publish(serialize_message(msg))
 
-    def _publish_status(self) -> None:
+    def _bridge_publish_status(self) -> None:
         status = self.core.status()
         status["time"] = time.time()
-        self._status_pub.publish(String(data=json.dumps(status, sort_keys=True)))
+        self._bridge_status_pub.publish(String(data=json.dumps(status, sort_keys=True)))
 
-    def shutdown(self) -> None:
+    def stop_bridge(self) -> None:
         self.core.stop()
 
 
@@ -142,17 +142,16 @@ def main(args=None) -> int:
     except ConfigError as exc:
         print(f"offline_protocol_bridge: configuration error: {exc}", file=sys.stderr)
         code = 2
-    except RuntimeError as exc:
-        print(f"offline_protocol_bridge: {exc}", file=sys.stderr)
-        code = 1
     except KeyboardInterrupt:
         pass
-    except Exception as exc:  # rclpy raises its own type on shutdown by signal
+    except Exception as exc:
+        # rclpy raises ExternalShutdownException when stopped by a signal.
         if type(exc).__name__ != "ExternalShutdownException":
-            raise
+            print(f"offline_protocol_bridge: {type(exc).__name__}: {exc}", file=sys.stderr)
+            code = 1
     finally:
         if node is not None:
-            node.shutdown()
+            node.stop_bridge()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

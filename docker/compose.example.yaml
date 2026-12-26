@@ -1,0 +1,24 @@
+# One bridge next to your robot's containers. host networking lets the
+# bridge join the robot's DDS graph and listen on the mesh port.
+#
+#   export OFFLINE_PROTOCOL_STORE_KEY=$(openssl rand -hex 32)   # once; keep it
+#   docker compose -f compose.example.yaml up -d
+services:
+  offline-protocol-bridge:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        ROS_DISTRO: jazzy
+    image: offline-protocol-ros2:jazzy
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    environment:
+      ROS_DOMAIN_ID: "0"
+      OFFLINE_PROTOCOL_STORE_KEY: ${OFFLINE_PROTOCOL_STORE_KEY:?set OFFLINE_PROTOCOL_STORE_KEY}
+    volumes:
+      - ./robot1.yaml:/config/bridge.yaml:ro
+      - bridge-state:/var/lib/offline-protocol-ros2
+volumes:
+  bridge-state:

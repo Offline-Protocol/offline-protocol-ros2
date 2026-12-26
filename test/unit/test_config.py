@@ -123,3 +123,11 @@ def test_shipped_examples_are_valid():
     assert found, "no example configs"
     for name in found:
         load_config(os.path.join(folder, name))
+
+
+def test_engine_pending_ttl_covers_longest_topic():
+    from offline_protocol_ros2.mesh import engine_pending_ttl_ms
+
+    assert engine_pending_ttl_ms(cfg()) == 60_000
+    c = cfg(lambda d: d["topics"][2].update(ttl_ms=600_000))
+    assert engine_pending_ttl_ms(c) == 600_000

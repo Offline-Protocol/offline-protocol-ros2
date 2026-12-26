@@ -1,0 +1,35 @@
+# Runs the bridge as a system service.
+#
+#   sudo cp offline-protocol-ros2.service /etc/systemd/system/
+#   sudo cp offline-protocol-ros2.env /etc/offline-protocol-ros2/bridge.env   # then edit it
+#   sudo chmod 600 /etc/offline-protocol-ros2/bridge.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now offline-protocol-ros2
+#
+# Assumes ROS 2 in /opt/ros/$ROS_DISTRO and the bridge's install space in
+# /opt/offline_protocol_ros2/install (the release tarball unpacked there).
+
+[Unit]
+Description=Offline Protocol ROS 2 bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ros
+Group=ros
+EnvironmentFile=/etc/offline-protocol-ros2/bridge.env
+StateDirectory=offline-protocol-ros2
+StateDirectoryMode=0700
+ExecStart=/bin/bash -c 'source /opt/ros/${ROS_DISTRO}/setup.bash && source /opt/offline_protocol_ros2/install/setup.bash && exec ros2 run offline_protocol_ros2 bridge --ros-args -p config_file:=${BRIDGE_CONFIG}'
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/offline-protocol-ros2
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

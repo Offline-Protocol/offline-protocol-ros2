@@ -1,0 +1,94 @@
+# Troubleshooting
+
+Start with the status topic. Almost every problem shows up there as a
+counter or a `false`:
+
+```bash
+ros2 topic echo /offline_protocol_bridge/status --field data
+```
+
+For more detail, run the node with `-p log_level:=debug`, which also turns on
+the SDK's own event log.
+
+## The node exits at start-up
+
+| Message | Cause and fix |
+|---|---|
+| `configuration error: <file>: topics[3].type: must look like geometry_msgs/msg/Twist` | The YAML is wrong at the named key. [CONFIGURATION.md](CONFIGURATION.md) lists every key |
+| `configuration error: topic /x: cannot load message type ...` | The message package is not installed or not sourced on this machine. Install it (`apt install ros-$ROS_DISTRO-<pkg>`) or source the workspace that builds it |
+| `environment variable OFFLINE_PROTOCOL_STORE_KEY is not set` | Export the store key before starting, or set it in the service's environment file |
+| `... must hold a 32-byte store key as 64 hex digits or as base64` | The key is malformed. Use `openssl rand -hex 32` |
+| An SDK error while opening the store (the key was refused, or the directory is held) | The state directory was created with a different key, or another process (a second bridge, the `identity` tool) has it open. Stop the other process, or use the original key. Do not delete the directory unless you accept a new address |
+| `ModuleNotFoundError: No module named 'offline_protocol_sdk'` | Install the SDK into the Python that ROS uses: `pip3 install offline-protocol-sdk==0.36.0` (with `PIP_BREAK_SYSTEM_PACKAGES=1` on Ubuntu 24.04) |
+| `pip` finds no matching distribution | The SDK has wheels for glibc 2.34+ on x86_64 and aarch64 and for macOS arm64. Older distributions, 32-bit ARM and musl (Alpine) are not supported |
+| `OSError: [Errno 98] Address already in use` | Another process listens on `transport.lan.listen_port`. Change the port or stop the other process |
+
+## `link_up` stays `false`
+
+Check in this order:
+
+1. **Both bridges are running** and each prints `bridge <name> up as off1...`.
+2. **Addresses match.** Each side's `peers[].address` must be exactly what
+   `identity` printed on the other machine. A rebuilt machine with a new
+   state directory has a new address.
+3. **Someone dials.** At least one side needs the other's `endpoint`
+   (`host:port`), or both need `transport.lan.discover: true` with the `lan`
+   extra installed.
+4. **The port is reachable.** From the dialling machine:
+   `nc -vz <host> 7878`. Open the port in the firewall
+   (`sudo ufw allow 7878/tcp`) and check `listen_host` is not `127.0.0.1` on
+   the listening side.
+5. **`connected: true` but `session: false`.** The stream is up but the
+   encrypted session has not formed yet. It normally takes under a second on
+   a LAN and a few seconds over slow radios. If it never forms, check both
+   sides use the same `bridge.app_label` and SDK version 0.36.0.
+
+## Messages do not arrive
+
+Look at the sender's `topics.<topic>` counters, then the receiver's.
+
+| Counter | Meaning | Fix |
+|---|---|---|
+| Sender has no `out_offered` for the topic | The bridge's subscription hears nothing | The topic name or type differs from what your node publishes (`ros2 topic info -v <topic>`), or the QoS is incompatible: set `qos.reliability: best_effort` if your publisher is best effort and you overrode the defaults |
+| `out_dropped_oversize` | Messages are larger than `max_message_bytes` | Raise the limit or send a smaller message |
+| `out_dropped_rate`, `out_replaced_latest` | The source is faster than `max_rate_hz` | Expected for `latest`. For `reliable`, raise `max_rate_hz` or `queue_depth`, or slow the source |
+| `not_sent_no_link_or_error` with `mesh.no_link_drops` | `latest` messages while the link is down | Expected; they are not queued by design |
+| Receiver `in_unlisted_topic` | The receiver does not list the topic as `in` or `both` | Add it to the receiver's `topics` |
+| `in_type_mismatch` | The two sides configured different types | Use the same `type` on both sides |
+| `in_oversize`, `in_rate` | The receiver's own limits are lower than the sender's | Align the two configurations |
+| `in_peer_not_allowed` | The topic's `peers` list on the receiver excludes this sender | Add the peer name |
+| `in_unknown_peer` | The sender's address is not in the receiver's `peers` | Add it, with the right address |
+| `in_stale` | A `latest` message older than one already published | Normal after reordering; no action |
+| `in_invalid_payload` | The bytes do not deserialize as the type | The sender's message definition differs (different package version) |
+| Receiver `published` grows but your node sees nothing | Local QoS or discovery | Check `ros2 topic info -v` on the receiving side. After a bridge restart a new publisher must be discovered again; use `qos.durability: transient_local` on inbound `reliable` topics so late subscribers get the last messages |
+
+## The robot keeps moving when the operator disconnects
+
+`on_link_loss: publish_zero` publishes one zero message when the bridge
+notices the link is down, which takes up to `link_check_period_s` plus the
+time the transport needs to notice (immediate for a closed TCP stream,
+longer for a radio that silently stops passing traffic). Always keep a
+command timeout in your base controller as well.
+
+## High latency or bursts
+
+- Lower `max_rate_hz` and `max_message_bytes` on every topic until the total
+  fits your link. A full link queues in the SDK and the radio and adds
+  latency to everything.
+- Give urgent topics `priority: high` (or `critical`).
+- Do not bridge `/tf`, images or point clouds.
+
+## Two bridges on one machine
+
+Each needs its own `bridge.name`, `state_dir`, store key variable (or key)
+and `listen_port`. They can share one ROS graph or use different domains; in
+one graph, also give each its own `bridge.status_topic` and node name
+(`node_name:=` in the launch file).
+
+## Collecting a report
+
+When asking for help, include: the output of `ros2 topic echo --once
+/offline_protocol_bridge/status --field data` on both sides, both
+configuration files with addresses shortened, `pip3 show
+offline-protocol-sdk`, `echo $ROS_DISTRO`, and the bridge log at
+`log_level:=debug` covering the problem. Never include the store key.

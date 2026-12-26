@@ -38,6 +38,9 @@ jobs:
         run: python -m pytest -v test/unit
       - name: Two bridge cores over a real SDK link (no ROS)
         run: python -m pytest -v test/sdk
+      - name: Example compose file parses
+        if: matrix.python == '3.12'
+        run: OFFLINE_PROTOCOL_STORE_KEY=00 docker compose -f docker/compose.example.yaml config -q
 
   ros:
     name: ROS 2 ${{ matrix.distro }} ${{ matrix.arch }}
@@ -68,6 +71,10 @@ jobs:
             -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs \
             opros2:${{ matrix.distro }} \
             bash -c "cd /ws/src/offline_protocol_ros2 && python3 -m pytest -v -s -p no:cacheprovider test/unit test/sdk test/integration"
+      - name: README quickstart, run with the ros2 CLI
+        run: |
+          docker run --rm opros2:${{ matrix.distro }} \
+            bash -c "cd /ws/src/offline_protocol_ros2 && bash test/quickstart_smoke.sh"
       - name: Package the colcon install space
         run: |
           name=offline-protocol-ros2-${GITHUB_REF_NAME#v}-${{ matrix.distro }}-linux-${{ matrix.arch }}
@@ -78,7 +85,7 @@ jobs:
           (cd artifacts && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - name: Install the tarball in a clean ROS 2 image and smoke test it
         run: |
-          docker run --rm -v "$PWD/artifacts:/artifacts" ros:${{ matrix.distro }}-ros-base bash -euc "
+          docker run --rm -v "$PWD/artifacts:/artifacts" ros:${{ matrix.distro }}-ros-base bash -ec "
             apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
             PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
             mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /artifacts/${PKG_NAME}.tar.gz
