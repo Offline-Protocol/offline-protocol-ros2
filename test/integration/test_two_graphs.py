@@ -85,6 +85,7 @@ class Graph:
         self.exe = SingleThreadedExecutor(context=self.ctx)
         self.exe.add_node(self.node)
         self.received: Dict[str, List[Any]] = {}
+        self._arrivals: Dict[str, Dict[str, float]] = {}
         self.lock = threading.Lock()
         self.status: Dict[str, Any] = {}
         self._pubs: Dict[str, Any] = {}
@@ -114,14 +115,22 @@ class Graph:
             qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
 
         def record(msg, topic=topic):
+            now = time.monotonic()
             with self.lock:
                 self.received.setdefault(topic, []).append(msg)
+                data = getattr(msg, "data", None)
+                if isinstance(data, str):
+                    self._arrivals.setdefault(topic, {}).setdefault(data, now)
 
         self._subs.append(self.node.create_subscription(cls, topic, cb or record, qos))
 
     def got(self, topic: str) -> List[Any]:
         with self.lock:
             return list(self.received.get(topic, []))
+
+    def arrivals(self, topic: str) -> Dict[str, float]:
+        with self.lock:
+            return dict(self._arrivals.get(topic, {}))
 
     def publisher(self, topic: str, cls):
         if topic not in self._pubs:
@@ -530,6 +539,25 @@ def test_both_directions_without_loops(world):
     time.sleep(3.0)
     assert [m.data for m in ga.got("/both")].count("pong-once") == 1
     assert [m.data for m in gb.got("/both")].count("pong-once") == 1
+
+
+def test_latency_through_two_bridges_on_loopback(world):
+    """Measures publish-to-receive time through both bridges (one process
+    clock, so no skew). Reported in the log; the bound is loose on purpose."""
+    _, ga, gb = world
+    ga.publisher("/chatter", String)
+    stamps = {}
+    for i in range(40):
+        key = f"latency {i}"
+        stamps[key] = time.monotonic()
+        ga.publish("/chatter", String(data=key))
+        time.sleep(0.1)
+    until(lambda: set(stamps) <= {m.data for m in gb.got("/robot_a/chatter")}, 30, "latency probes")
+    arrivals = gb.arrivals("/robot_a/chatter")
+    lat = sorted((arrivals[k] - stamps[k]) * 1000 for k in stamps)
+    p50, p95 = lat[len(lat) // 2], lat[int(len(lat) * 0.95) - 1]
+    print(f"\nLATENCY reliable String via two bridges, loopback: p50 {p50:.1f} ms, p95 {p95:.1f} ms, max {lat[-1]:.1f} ms")
+    assert p50 < 500
 
 
 def test_link_loss_stops_the_robot_and_nothing_piles_up(world):

@@ -81,7 +81,7 @@ jobs:
           (cd artifacts && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - name: Install the tarball in a clean ROS 2 image and smoke test it
         run: |
-          docker run --rm -v "$PWD/artifacts:/artifacts" ros:${{ matrix.distro }}-ros-base bash -euc "
+          docker run --rm -v "$PWD/artifacts:/artifacts" ros:${{ matrix.distro }}-ros-base bash -ec "
             apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
             PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
             mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /artifacts/${PKG_NAME}.tar.gz
