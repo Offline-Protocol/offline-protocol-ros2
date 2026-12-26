@@ -140,7 +140,7 @@ class Probe:
                 reply = self._replies.get(timeout=max(0.1, deadline - time.monotonic()))
                 if reply.get("id") == rid:
                     break
-        if "error" in reply:
+        if reply.get("error"):
             raise RuntimeError(f"probe {self.m.name} {op}: {reply['error']}\n{reply.get('trace', '')}")
         return reply
 
@@ -372,11 +372,25 @@ class Net:
 
     @staticmethod
     def _cleanup_leftovers() -> None:
+        # Delete the root-side veth ends first: a namespace is torn down
+        # asynchronously, and its veth pair can outlive "ip netns del".
+        for line in sh("ip", "-o", "link", "show", check=False).stdout.splitlines():
+            parts = line.split(":")
+            if len(parts) > 1:
+                dev = parts[1].strip().split("@")[0]
+                if dev.startswith("opv"):
+                    sh("ip", "link", "del", dev, check=False)
         for line in sh("ip", "netns", "list", check=False).stdout.splitlines():
             ns = line.split()[0] if line.split() else ""
             if ns.startswith("opm"):
                 sh("ip", "netns", "del", ns, check=False)
         sh("ip", "link", "del", BRIDGE_DEV, check=False)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            links = sh("ip", "-o", "link", "show", check=False).stdout
+            if "opv" not in links and BRIDGE_DEV not in links:
+                break
+            time.sleep(0.1)
 
     def __getitem__(self, name: str) -> Machine:
         return self.by_name[name]

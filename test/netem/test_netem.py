@@ -54,14 +54,18 @@ def start(net, *names):
 
 def standard_world():
     net = pair(ROBOT_TOPICS, OPERATOR_TOPICS)
-    linked = start(net)
-    robot, op = net["robot"], net["operator"]
-    op.probe.sub("/robot/events", STR, qos={"depth": 1000})
-    op.probe.sub("/robot/pose", POSE)
-    robot.probe.sub("/cmd_vel", TWIST)
-    robot.probe.wait_subscribers("/events", STR)
-    robot.probe.wait_subscribers("/pose", POSE)
-    op.probe.wait_subscribers("/cmd_vel", TWIST)
+    try:
+        linked = start(net)
+        robot, op = net["robot"], net["operator"]
+        op.probe.sub("/robot/events", STR, qos={"depth": 1000})
+        op.probe.sub("/robot/pose", POSE)
+        robot.probe.sub("/cmd_vel", TWIST)
+        robot.probe.wait_subscribers("/events", STR)
+        robot.probe.wait_subscribers("/pose", POSE)
+        op.probe.wait_subscribers("/cmd_vel", TWIST)
+    except BaseException:
+        net.close()
+        raise
     return net, robot, op, linked
 
 
