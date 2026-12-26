@@ -257,14 +257,14 @@ class BridgeCore:
             self._drop(env.topic, "oversize")
             return False
         key = (peer.address, env.topic)
+        now = self._clock()
         order = self._order.get(key)
         if order is None:
             order = self._order[key] = InboundOrder(tcfg.delivery)
-        accepted, why = order.accept(env.boot, env.seq)
+        accepted, why = order.accept(env.boot, env.seq, now)
         if not accepted:
             self._drop(env.topic, why)
             return False
-        now = self._clock()
         rate = self._in_rate.get(key)
         if rate is None:
             rate = self._in_rate[key] = InboundRate(tcfg.max_rate_hz, now)

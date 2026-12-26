@@ -159,3 +159,28 @@ def test_inbound_rate():
     # 2 s at 12 per second plus a burst of 3.
     assert passed <= 2 * 12 + 3 + 1
     assert passed >= 20
+
+
+def test_inbound_order_latest_follows_a_sender_whose_run_counter_went_back():
+    """A sender restored from a backup of its state directory (or with its
+    counter file removed) keeps its identity but starts again from a lower
+    run counter. Its messages must not be refused as stale for ever: once
+    the run we last heard has been quiet for a few seconds, the lower run is
+    taken as the current one."""
+    o = InboundOrder("latest")
+    assert o.accept("7.aa", 1, now=100.0)[0]
+    assert o.accept("7.aa", 2, now=100.1)[0]
+    # Just after run 7 spoke, a late run-3 value is still stale.
+    assert o.accept("3.bb", 1, now=100.2) == (False, "stale")
+    # Run 7 has been silent for a while: run 3 is the sender now.
+    assert o.accept("3.bb", 2, now=120.0) == (True, "ok")
+    assert o.accept("3.bb", 3, now=120.1) == (True, "ok")
+    assert o.accept("3.bb", 3, now=120.2) == (False, "duplicate")
+    # And a late run-7 message after that is refused while run 3 talks.
+    assert o.accept("7.aa", 9, now=120.3) == (False, "stale")
+
+
+def test_inbound_order_without_a_clock_keeps_the_strict_rule():
+    o = InboundOrder("latest")
+    assert o.accept("7.aa", 1)[0]
+    assert o.accept("3.bb", 1) == (False, "stale")
