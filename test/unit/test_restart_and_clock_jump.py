@@ -202,3 +202,32 @@ def test_clock_offset_without_local_clock_readings_behaves_as_before():
     c.add(0.0, 60_050.0)
     c.add(1.0, 60_010.0)
     assert c.peer_minus_local_ms() == -60_010.0
+
+
+def test_a_peer_sending_the_wrong_type_does_not_flood_the_log(tmp_path, caplog):
+    """Found by the fuzz test over the SDK: every message of the wrong type
+    logged a warning, so one misconfigured peer at 50 Hz wrote 50 lines a
+    second for as long as it ran. Now one line per peer and topic a minute,
+    with how many were dropped since the last one; every drop is still
+    counted."""
+    import logging
+
+    w = World(tmp_path)
+    w.subscribed.add("/robot/events")
+    caplog.set_level(logging.WARNING, logger="offline_protocol_ros2.core")
+
+    def wrong(seq):
+        env = Envelope("robot", "2.ab", seq, "/events", "std_msgs/msg/Int32", 0, b"\x01\x00\x00\x00")
+        w.core.mesh.on_message(A, env.encode())
+
+    for i in range(1, 1001):
+        wrong(i)
+        w.mono += 0.02
+    lines = [r for r in caplog.records if "type std_msgs/msg/Int32" in r.getMessage()]
+    assert len(lines) == 1, len(lines)
+    assert w.core.topic_stats["/events"]["in_type_mismatch"] == 1000
+    w.mono += 60.0
+    wrong(2000)
+    lines = [r for r in caplog.records if "type std_msgs/msg/Int32" in r.getMessage()]
+    assert len(lines) == 2
+    assert "1000 dropped" in lines[1].getMessage(), lines[1].getMessage()

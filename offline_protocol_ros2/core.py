@@ -151,6 +151,7 @@ class BridgeCore:
         self._clocks: Dict[str, ClockOffset] = {}
         self._clock_warned: Dict[str, Tuple[float, float]] = {}
         self._expiry_warned: Dict[str, float] = {}
+        self._mismatch_log: Dict[Tuple[str, str], Tuple[Optional[float], int]] = {}
         self.mesh = mesh_factory(
             cfg, on_message=self._on_mesh_message, on_link=self._on_link, on_drop=self._on_mesh_drop
         )
@@ -394,9 +395,7 @@ class BridgeCore:
             return False
         if env.type != tcfg.type:
             self._drop(env.topic, "type_mismatch")
-            log.warning(
-                "dropped %s from %s: type %s, expected %s", env.topic, peer.name, env.type, tcfg.type
-            )
+            self._warn_type_mismatch(peer, tcfg, env)
             return False
         if len(env.data) > tcfg.max_message_bytes:
             self._drop(env.topic, "oversize")
@@ -442,6 +441,25 @@ class BridgeCore:
             return not self._has_subscribers(local)
         except Exception:
             return False
+
+    #: Seconds between two log lines about the same (peer, topic) type mismatch.
+    MISMATCH_LOG_PERIOD_S = 60.0
+
+    def _warn_type_mismatch(self, peer: PeerConfig, tcfg: TopicConfig, env: Envelope) -> None:
+        """One log line per (peer, topic) a minute, however many arrive: a
+        misconfigured peer would otherwise write one line per message."""
+        key = (peer.address, tcfg.topic)
+        now = self._clock()
+        last, count = self._mismatch_log.get(key, (None, 0))
+        count += 1
+        if last is not None and 0.0 <= now - last < self.MISMATCH_LOG_PERIOD_S:
+            self._mismatch_log[key] = (last, count)
+            return
+        self._mismatch_log[key] = (now, 0)
+        log.warning(
+            "dropped %s from %s: type %s, expected %s (%d dropped since the last report)",
+            env.topic, peer.name, env.type[:120], tcfg.type, count,
+        )
 
     def hold_limit(self, tcfg: TopicConfig) -> int:
         """How many over-rate ``reliable`` messages one (peer, topic) may

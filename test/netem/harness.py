@@ -267,8 +267,11 @@ class Machine:
         changed while the bridge runs; the monotonic clock is left alone."""
         if self.faketime_file is None:
             self.faketime_file = os.path.join(self.net.tmp, f"faketime_{self.name}")
-        with open(self.faketime_file, "w") as fh:
+        # Replaced in one step, so the bridge never reads a half-written file.
+        tmp = self.faketime_file + ".tmp"
+        with open(tmp, "w") as fh:
             fh.write(f"{int(seconds):+d}\n")
+        os.replace(tmp, self.faketime_file)
 
     def start_bridge(self) -> None:
         assert self.proc is None or self.proc.poll() is not None
@@ -277,8 +280,13 @@ class Machine:
         if self.faketime_file:
             lib = faketime_library()
             assert lib, "libfaketime is not installed"
+            # The offset file is re-read at most once a second. With
+            # FAKETIME_NO_CACHE=1 libfaketime reads it on every clock call,
+            # which in CI cost the bridge 25 to 75 % of a CPU and made it
+            # miss most of its best-effort input (measured on both distros):
+            # a fault of the simulation, not of the bridge.
             cmd += ["env", f"LD_PRELOAD={lib}", f"FAKETIME_TIMESTAMP_FILE={self.faketime_file}",
-                    "FAKETIME_NO_CACHE=1", "FAKETIME_DONT_FAKE_MONOTONIC=1"]
+                    "FAKETIME_CACHE_DURATION=1", "FAKETIME_DONT_FAKE_MONOTONIC=1"]
         cmd += [bridge_executable(), "--ros-args", "-p", f"config_file:={self.config_path}"]
         log = open(self.log_path, "a")
         log.write(f"\n=== start {self.starts} at {time.time():.3f} ===\n")
