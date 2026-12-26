@@ -22,6 +22,13 @@ out=$(timeout -s INT 25 ros2 launch offline_protocol_ros2 bridge.launch.py confi
 set -e
 echo "$out" | tail -5
 grep -q "bridge robot_a up as off1" <<<"$out"
+# The same from a ROS parameter file.
+printf 'offline_protocol_bridge:\n  ros__parameters:\n    config_file: %s\n' "$demo/robot_a.yaml" > "$demo/params.yaml"
+set +e
+out=$(timeout -s INT 25 ros2 launch offline_protocol_ros2 bridge_with_params.launch.py params_file:="$demo/params.yaml" respawn:=false 2>&1)
+set -e
+echo "$out" | tail -3
+grep -q "bridge robot_a up as off1" <<<"$out"
 # ...and refuses a broken one, or a missing store key, without starting or
 # respawning the node.
 printf 'bridge: {name: x, state_dir: %s/bad, colour: red}\n' "$demo" > "$demo/bad.yaml"
