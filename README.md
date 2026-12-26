@@ -189,8 +189,8 @@ file at start-up and names the key that is wrong.
 - **Latency.** On loopback in CI, publish to receive through both bridges
   for a reliable `String` is usually in the single-digit milliseconds at the
   median, with p95 under about 20 ms, across the Humble and Jazzy jobs. On
-  shared CI runners an occasional job is much slower: one of 24 jobs in the
-  0.1.1 runs measured a 79 ms median and a 267 ms p95. The latency test
+  shared CI runners an occasional job is much slower: during 0.1.1 testing
+  one job measured a 79 ms median and a 267 ms p95. The latency test
   prints its numbers in each CI log and only fails above a 500 ms median.
   That is the bridge and SDK overhead with no radio. Over radios and multiple hops
   expect hundreds of milliseconds to seconds.
