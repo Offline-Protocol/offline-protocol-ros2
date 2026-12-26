@@ -149,6 +149,10 @@ def _expect(cond: bool, path: str, message: str) -> None:
 
 def _take(mapping: Dict[str, Any], path: str, allowed: tuple) -> Dict[str, Any]:
     _expect(isinstance(mapping, dict), path, "must be a mapping")
+    # YAML allows keys such as 1, 2.5, true or null; they are never valid
+    # here, and mixing them with strings would break the sort below.
+    odd = [k for k in mapping if not isinstance(k, str)]
+    _expect(not odd, path, f"keys must be names, got {', '.join(repr(k) for k in odd)}")
     unknown = sorted(set(mapping) - set(allowed))
     _expect(not unknown, path, f"unknown key(s) {unknown}; allowed: {sorted(allowed)}")
     return mapping

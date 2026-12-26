@@ -32,7 +32,10 @@ class TokenBucket:
     def _refill(self, now: float) -> None:
         if now > self._last:
             self._tokens = min(self.burst, self._tokens + (now - self._last) * self.rate)
-            self._last = now
+        # A clock that went backwards starts a new time line from here, so
+        # the bucket refills normally instead of staying empty until the
+        # clock catches up with the old reading.
+        self._last = now
 
     def try_take(self, now: float) -> bool:
         self._refill(now)
@@ -60,6 +63,11 @@ class OutboundTopic:
     Thread-safe: ``offer`` is called from ROS callbacks, ``poll`` from the
     mesh thread.
     """
+
+    #: With ``queue_depth: 0`` messages the rate allows wait only for the next
+    #: poll. If the mesh thread is stalled (a slow send), at most this many
+    #: wait; older ones are dropped and counted as ``dropped_queue_full``.
+    NO_QUEUE_CAP = 16
 
     def __init__(
         self,
@@ -103,6 +111,9 @@ class OutboundTopic:
             if self.queue_depth == 0:
                 # No queue: send now if the rate allows, otherwise drop.
                 if self._bucket.try_take(now):
+                    if len(self._fifo) >= self.NO_QUEUE_CAP:
+                        self._fifo.popleft()
+                        self.stats["dropped_queue_full"] += 1
                     self._fifo.append(data)
                     return True
                 self.stats["dropped_rate"] += 1
@@ -182,15 +193,30 @@ class InboundOrder:
     known: for ``latest`` topics anything from an older run than the current
     one is stale. Without counters (0.1.0 senders) whichever run spoke last
     is treated as current.
+
+    A run counter can also go back for good: a sender whose state directory
+    was restored from a backup keeps its identity and counts again from the
+    backup's value. So when ``accept`` is given the time, an older run is
+    only refused while the current run has spoken within ``quiet_s``; after
+    that the older run becomes the current one. Late ``latest`` values from
+    an earlier run come from in-flight data (they are never stored and
+    forwarded), so a few seconds covers them.
     """
 
-    def __init__(self, delivery: str, window: int = 256, runs: int = 8) -> None:
+    def __init__(
+        self, delivery: str, window: int = 256, runs: int = 8, quiet_s: float = 5.0
+    ) -> None:
         self.delivery = delivery
         self._window = window
         self._runs = max(1, runs)
+        self._quiet_s = quiet_s
         self._tables: "OrderedDict[str, _RunTable]" = OrderedDict()
         self._current: Optional[str] = None
         self._current_epoch: Optional[int] = None
+        self._current_heard: Optional[float] = None
+        # Runs that an older run replaced after going quiet: never current
+        # again, so a late message from one cannot flip back to it.
+        self._retired: "OrderedDict[str, None]" = OrderedDict()
 
     def _table(self, boot: str) -> _RunTable:
         table = self._tables.get(boot)
@@ -207,16 +233,30 @@ class InboundOrder:
     def _older_than_current(self, epoch: Optional[int]) -> bool:
         return epoch is not None and self._current_epoch is not None and epoch < self._current_epoch
 
-    def accept(self, boot: str, seq: int) -> Tuple[bool, str]:
+    def _current_is_quiet(self, now: Optional[float]) -> bool:
+        if now is None or self._current_heard is None:
+            return False
+        # A clock that went backwards counts as quiet too.
+        return not (0.0 <= now - self._current_heard <= self._quiet_s)
+
+    def accept(self, boot: str, seq: int, now: Optional[float] = None) -> Tuple[bool, str]:
         if boot != self._current:
             epoch = boot_epoch(boot)
-            if self._older_than_current(epoch):
+            if boot in self._retired or (
+                self._older_than_current(epoch) and not self._current_is_quiet(now)
+            ):
                 # A late message from an earlier run of the sender.
                 if self.delivery == "latest":
                     return False, "stale"
             else:
+                if self._older_than_current(epoch) and self._current is not None:
+                    self._retired[self._current] = None
+                    while len(self._retired) > self._runs:
+                        self._retired.popitem(last=False)
                 self._current = boot
                 self._current_epoch = epoch
+        if boot == self._current and now is not None:
+            self._current_heard = now
         table = self._table(boot)
         if seq in table.seen:
             return False, "duplicate"

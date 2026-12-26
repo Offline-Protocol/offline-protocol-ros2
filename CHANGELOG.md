@@ -3,6 +3,32 @@
 All notable changes to this project are listed here. Versions follow
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- A configuration file with a key that is not a name (for example `1:`,
+  `2.5:` or `null:` next to ordinary keys, which YAML allows) crashed the
+  loader with a `TypeError` traceback instead of a `configuration error`
+  naming the key.
+- `latest` topics from a sender whose run counter went back (its state
+  directory restored from a backup, or the counter file removed) were
+  refused as `stale` by every receiver until the receiver restarted. An
+  older run is now accepted once the run last heard has been quiet for 5 s.
+- `queue_depth: 0` on a `reliable` topic could hold an unbounded number of
+  messages if the mesh thread stalled; it now holds at most 16 and counts
+  the rest as `out_dropped_queue_full`.
+- A rate limiter whose clock went backwards stayed empty until the clock
+  caught up with its old reading.
+
+### Added
+
+- `test/unit/test_fuzz.py`: seeded generated and mutated input (tens of
+  thousands of cases per run) for the envelope decoder, the core's inbound
+  path from known and unknown senders, the configuration loader (structures
+  and raw YAML text), the parameter file reader, and bounds on the rate,
+  queue, ordering and echo rules under random traffic and a jumping clock.
+
 ## [0.1.1] - 2026-12-26
 
 Fixes from an independent review of 0.1.0. Private release.
