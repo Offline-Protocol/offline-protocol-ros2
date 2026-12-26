@@ -143,12 +143,14 @@ def test_everything_over_one_link(pair):
     assert rb.on("/robot_a/chatter") == [f"m{i}".encode() for i in range(20)]
 
     # Latest at 5 Hz: a 2 s burst at 50 Hz is coalesced, newest wins.
+    start = time.monotonic()
     for i in range(100):
         core_a.on_local("/pose", f"p{i}".encode())
         time.sleep(0.02)
+    elapsed = time.monotonic() - start
     time.sleep(1.0)
     got = rb.on("/robot_a/pose")
-    assert 5 <= len(got) <= 5 * 2 + 3, len(got)
+    assert 5 <= len(got) <= int(5 * (elapsed + 1.0)) + 2, (len(got), elapsed)
     assert got[-1] == b"p99"
 
     # Size limit on the sender.
@@ -188,3 +190,24 @@ def test_everything_over_one_link(pair):
     core_a.on_local("/pose", b"while-down")
     until(lambda: core_a.mesh.stats["no_link_drops"] > before, what="no-link drop")
     assert core_a.outbound["/pose"].pending() == 0
+
+
+def test_wrong_store_key_is_refused(capsys, monkeypatch):
+    tmp = tempfile.mkdtemp(prefix="opros2-key-")
+    cfg = base("robot_k", os.path.join(tmp, "k"), free_port(), "OPROS2_KEY_K")
+    monkeypatch.setenv("OPROS2_KEY_K", secrets.token_hex(32))
+    assert address_of(cfg, tmp, capsys).startswith("off1")
+    monkeypatch.setenv("OPROS2_KEY_K", secrets.token_hex(32))
+    with pytest.raises(Exception):
+        address_of(cfg, tmp, capsys)
+    capsys.readouterr()
+
+
+def test_missing_store_key_is_reported(capsys, monkeypatch, tmp_path):
+    import yaml
+    monkeypatch.delenv("OPROS2_KEY_MISSING", raising=False)
+    cfg = base("robot_m", str(tmp_path / "m"), free_port(), "OPROS2_KEY_MISSING")
+    path = tmp_path / "m.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+    assert identity_main(["--config", str(path)]) == 2
+    assert "OPROS2_KEY_MISSING is not set" in capsys.readouterr().err
