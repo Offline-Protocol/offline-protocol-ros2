@@ -89,7 +89,42 @@ def test_inbound_order_window_is_bounded():
     o = InboundOrder("reliable", window=10)
     for i in range(100):
         o.accept("b", i)
-    assert len(o._seen) == 10
+    assert all(len(t.seen) == 10 for t in o._tables.values())
+
+
+def test_inbound_order_latest_never_goes_back_to_an_older_run():
+    o = InboundOrder("latest")
+    assert o.accept("1.aa", 5)[0]
+    assert o.accept("2.bb", 1)[0]
+    # A late value from run 1 after run 2 has spoken.
+    assert o.accept("1.aa", 6) == (False, "stale")
+    assert o.accept("2.bb", 2)[0]
+
+
+def test_inbound_order_reliable_keeps_a_table_per_run():
+    o = InboundOrder("reliable")
+    assert o.accept("1.aa", 1)[0]
+    assert o.accept("2.bb", 1)[0]
+    assert o.accept("1.aa", 1) == (False, "duplicate")
+    assert o.accept("1.aa", 2)[0]  # a run-1 message not seen yet
+    assert o.accept("2.bb", 1) == (False, "duplicate")
+
+
+def test_inbound_order_unordered_runs_follow_the_last_speaker():
+    # 0.1.0 senders: random boot ids, no counter.
+    o = InboundOrder("latest")
+    assert o.accept("aaaa", 9)[0]
+    assert o.accept("bbbb", 1)[0]
+    assert o.accept("bbbb", 1) == (False, "duplicate")
+    assert o.accept("aaaa", 9) == (False, "duplicate")
+
+
+def test_inbound_order_forgets_old_runs_but_not_the_current_one():
+    o = InboundOrder("reliable", runs=3)
+    for n in range(1, 10):
+        assert o.accept(f"{n}.x", 1)[0]
+    assert len(o._tables) == 3
+    assert "9.x" in o._tables
 
 
 def test_echo_filter_matches_once_and_expires():

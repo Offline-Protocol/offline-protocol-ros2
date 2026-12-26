@@ -46,3 +46,19 @@ def test_rejects_bad_input(text):
 def test_other_app_messages_are_not_envelopes():
     assert not is_envelope(json.dumps({"hello": 1}))
     assert not is_envelope("plain chat text")
+
+
+def test_deep_nesting_is_rejected_not_raised():
+    with pytest.raises(EnvelopeError):
+        decode('{"opros2":' + "[" * 100000)
+
+
+@pytest.mark.parametrize(
+    "boot, epoch",
+    [("12.ab34", 12), ("1.x", 1), ("3f2a9c0011223344", None), ("x.1", None), ("12.", None),
+     ("\u00b2.ab", None), ("1" * 19 + ".a", None)],
+)
+def test_boot_epoch(boot, epoch):
+    from offline_protocol_ros2.envelope import boot_epoch
+
+    assert boot_epoch(boot) == epoch

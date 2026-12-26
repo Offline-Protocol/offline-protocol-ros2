@@ -12,6 +12,8 @@ import threading
 from collections import OrderedDict, deque
 from typing import Deque, Dict, List, Optional, Tuple
 
+from .envelope import boot_epoch
+
 
 class TokenBucket:
     """A token bucket: ``rate`` tokens per second, holding at most ``burst``.
@@ -154,36 +156,77 @@ class OutboundTopic:
             return n
 
 
+class _RunTable:
+    """Sequence numbers seen from one run (boot id) of a sender."""
+
+    __slots__ = ("highest", "seen")
+
+    def __init__(self) -> None:
+        self.highest = -1
+        self.seen: "OrderedDict[int, None]" = OrderedDict()
+
+
 class InboundOrder:
     """Drops repeated and out-of-date messages for one (peer, topic).
 
     For ``latest`` topics a message older than one already published is
     stale and dropped. For ``reliable`` topics only exact repeats are
-    dropped. A new ``boot`` id from the sender (it restarted) resets the
-    sequence.
+    dropped, and reordering is allowed.
+
+    The sender's ``boot`` id changes each time it starts, and its sequence
+    numbers start again. A small table is kept per boot id (``runs`` of them,
+    the oldest forgotten first), so messages from an earlier run that the
+    SDK delivers late are still checked against what was seen from that run.
+    When the boot ids carry a run counter (see
+    :func:`~offline_protocol_ros2.envelope.boot_epoch`) the newer run is
+    known: for ``latest`` topics anything from an older run than the current
+    one is stale. Without counters (0.1.0 senders) whichever run spoke last
+    is treated as current.
     """
 
-    def __init__(self, delivery: str, window: int = 256) -> None:
+    def __init__(self, delivery: str, window: int = 256, runs: int = 8) -> None:
         self.delivery = delivery
-        self._boot: Optional[str] = None
-        self._highest = -1
-        self._seen: "OrderedDict[int, None]" = OrderedDict()
         self._window = window
+        self._runs = max(1, runs)
+        self._tables: "OrderedDict[str, _RunTable]" = OrderedDict()
+        self._current: Optional[str] = None
+        self._current_epoch: Optional[int] = None
+
+    def _table(self, boot: str) -> _RunTable:
+        table = self._tables.get(boot)
+        if table is None:
+            table = self._tables[boot] = _RunTable()
+            while len(self._tables) > self._runs:
+                # Forget the oldest run, never the current one or this one.
+                victim = next((k for k in self._tables if k not in (self._current, boot)), None)
+                if victim is None:
+                    break
+                del self._tables[victim]
+        return table
+
+    def _older_than_current(self, epoch: Optional[int]) -> bool:
+        return epoch is not None and self._current_epoch is not None and epoch < self._current_epoch
 
     def accept(self, boot: str, seq: int) -> Tuple[bool, str]:
-        if boot != self._boot:
-            self._boot = boot
-            self._highest = -1
-            self._seen.clear()
-        if seq in self._seen:
+        if boot != self._current:
+            epoch = boot_epoch(boot)
+            if self._older_than_current(epoch):
+                # A late message from an earlier run of the sender.
+                if self.delivery == "latest":
+                    return False, "stale"
+            else:
+                self._current = boot
+                self._current_epoch = epoch
+        table = self._table(boot)
+        if seq in table.seen:
             return False, "duplicate"
-        if self.delivery == "latest" and seq <= self._highest:
+        if self.delivery == "latest" and seq <= table.highest:
             return False, "stale"
-        self._seen[seq] = None
-        while len(self._seen) > self._window:
-            self._seen.popitem(last=False)
-        if seq > self._highest:
-            self._highest = seq
+        table.seen[seq] = None
+        while len(table.seen) > self._window:
+            table.seen.popitem(last=False)
+        if seq > table.highest:
+            table.highest = seq
         return True, "ok"
 
 

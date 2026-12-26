@@ -105,3 +105,37 @@ lock and needs a transport flag set even though nothing is sent.
 `offline_protocol_sdk.provision_identity(mls_root, store_key) -> address`
 that creates or opens the sealed identity and returns its address without an
 engine.
+
+## 8. Peer liveness faster than TCP keepalive
+
+**Need:** know within a second or two that a peer has gone silent, so a
+robot can stop acting on its last command.
+
+**Today:** a peer stream that stops passing traffic without closing is
+reported lost only when TCP gives up: `KEEPALIVE_IDLE` 15 s plus
+`KEEPALIVE_COUNT` 3 probes `KEEPALIVE_INTERVAL` 5 s apart, and on Linux a
+`TCP_USER_TIMEOUT` of 30 s, so about 30 s; longer on macOS. A peer whose
+process hangs while its kernel keeps the stream open is not reported at all
+under light traffic. These are constants in `peer_stream_manager.py`, not
+options. The adapter adds its own per-topic watchdog (`stale_after_ms`) that
+publishes a zero when messages stop, which works but only for topics that
+carry a steady stream.
+
+**Ask:** an optional application-level heartbeat per peer stream (or per
+session), with a configurable interval and miss count, that marks the peer
+unreachable and emits the reachability event from ask 3 when it is missed;
+and expose the keepalive timings as configuration.
+
+## 9. A documented run identifier for redelivery after restart
+
+**Need:** tell messages a sender wrote before a restart from ones written
+after it, when the SDK delivers both.
+
+**Today:** reliable messages persist in the sender's pending store across a
+restart and can arrive after messages from the new run. The adapter keeps a
+run counter in its state directory and puts it in its own envelope so the
+receiver can order runs.
+
+**Ask:** include a monotonic per-identity session or run number in the
+`message_received` event (or document the ordering of persisted messages
+relative to new ones), so applications do not each need their own counter.

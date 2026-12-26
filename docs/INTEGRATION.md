@@ -27,7 +27,7 @@ small and slow as that allows.
 | `geometry_msgs/msg/PoseStamped` or a `NavSatFix` | 1 to 5 Hz | `latest` |
 | `nav_msgs/msg/Odometry` | 1 to 2 Hz | `latest` |
 | `sensor_msgs/msg/BatteryState` | 0.2 to 1 Hz | `latest` |
-| Velocity commands (`geometry_msgs/msg/Twist`) from an operator | 10 to 20 Hz | `latest` with `on_link_loss: publish_zero` |
+| Velocity commands (`geometry_msgs/msg/Twist`) from an operator | 10 to 20 Hz | `latest` with `stale_after_ms` (for example 500) and `on_link_loss: publish_zero` |
 | Mission or task commands, alarms, short status text | as needed | `reliable` with a `ttl_ms` |
 | A downsampled scan (`sensor_msgs/msg/LaserScan`, a few hundred ranges) | 0.5 to 1 Hz | `latest` |
 
@@ -36,7 +36,7 @@ small and slow as that allows.
 | Camera images, point clouds, raw scans at sensor rate | Megabytes per second; a mesh link carries kilobytes to low megabytes per second, and much less over Bluetooth LE |
 | `/tf` and `/tf_static` as a whole | High rate and many frames; publish the one or two poses the other side needs instead |
 | Anything a controller needs at a fixed high rate | Mesh latency is tens of milliseconds on a LAN and can be seconds over multiple radio hops |
-| Services and actions | Not supported in 0.1.0 (see the README) |
+| Services and actions | Not supported in 0.1.x (see the README) |
 
 To make a slow copy of a fast topic on the robot, use `topic_tools`:
 
@@ -85,16 +85,19 @@ architecture):
 
 ```bash
 sudo mkdir -p /opt/offline_protocol_ros2
-sudo tar -C /opt/offline_protocol_ros2 -xzf offline-protocol-ros2-0.1.0-jazzy-linux-aarch64.tar.gz
+sudo tar -C /opt/offline_protocol_ros2 -xzf offline-protocol-ros2-0.1.1-jazzy-linux-aarch64.tar.gz
 source /opt/ros/jazzy/setup.bash
 source /opt/offline_protocol_ros2/install/setup.bash
 ```
 
-From source in your workspace:
+From source in your workspace. You need `colcon`, which a plain apt install
+of `ros-<distro>-desktop` does not include, and, while the repository is
+private, a GitHub account with access to the Offline-Protocol organization:
 
 ```bash
+sudo apt install python3-colcon-common-extensions
 cd ~/ros2_ws/src
-git clone <this repository> offline_protocol_ros2
+git clone https://github.com/Offline-Protocol/offline-protocol-ros2.git offline_protocol_ros2
 cd ~/ros2_ws
 colcon build --packages-select offline_protocol_ros2
 source install/setup.bash
@@ -123,12 +126,21 @@ openssl rand -hex 32 | sudo tee /etc/offline-protocol-ros2/store.key >/dev/null
 sudo chmod 600 /etc/offline-protocol-ros2/store.key
 export OFFLINE_PROTOCOL_STORE_KEY=$(sudo cat /etc/offline-protocol-ros2/store.key)
 
-# 2. A first configuration with just the bridge section and your topics
+# 2. The state directory named in bridge.state_dir, owned by the user that
+#    will run the bridge. /var/lib needs root to create; the systemd unit
+#    runs the bridge as user "ros" (change to your service account).
+sudo install -d -m 700 -o ros -g ros /var/lib/offline-protocol-ros2/robot1
+
+# 3. A first configuration with just the bridge section and your topics
 #    (peers can be empty for now).
-# 3. Create the identity and print the address:
-ros2 run offline_protocol_ros2 identity --config /etc/offline-protocol-ros2/robot1.yaml
+# 4. Create the identity and print the address, as the bridge's user:
+sudo -u ros -E ros2 run offline_protocol_ros2 identity --config /etc/offline-protocol-ros2/robot1.yaml
 off1q...
 ```
+
+For a quick trial as yourself, use `-o "$USER"` in step 2 and run step 4
+without `sudo -u ros -E`. If the directory is missing or not writable,
+`identity` says so and prints the `install -d` command to run.
 
 Collect the addresses from all machines and add them to each machine's
 `peers` list. The address is not secret, but it is how the bridge decides
@@ -203,8 +215,13 @@ Or run the node directly:
 ros2 run offline_protocol_ros2 bridge --ros-args -p config_file:=/etc/offline-protocol-ros2/robot1.yaml
 ```
 
-The launch files set `respawn: true` with a two-second delay. The store key
-must be in the environment of the launch process.
+Before the node starts, the launch files check the configuration file, that
+every message type is installed, and that the store key variable is set. A
+problem there ends the launch with `configuration error: ...` instead of
+starting the node. After a successful start the node is respawned with a
+two-second delay whenever it exits, including when its Offline Protocol
+engine stops; pass `respawn:=false` to turn that off. The store key must be
+in the environment of the launch process.
 
 The bridge is an ordinary ROS 2 node. It uses whatever RMW and discovery
 settings the rest of your robot uses, so it sits next to Fast DDS, Cyclone
@@ -249,7 +266,9 @@ What to watch:
 | `mesh.send_errors` | 0 | Any |
 | `topics.<t>.out_dropped_rate`, `out_replaced_latest` | Non-zero is normal for fast sources | You expected every message to cross: lower the source rate or raise `max_rate_hz` |
 | `topics.<t>.in_type_mismatch`, `in_oversize`, `in_rate` | 0 | The two sides' configurations disagree, or a sender misbehaves |
-| `inbound.in_unknown_peer` | 0 | Something with an identity you did not list is sending to you |
+| `inbound.in_unknown_peer` (also `mesh.unknown_sender`) | 0 | Something with an identity you did not list is sending to you |
+| `inbound.in_unencrypted` (also `mesh.unencrypted_dropped`) | 0 | The SDK delivered a message it reports as not encrypted; it was dropped |
+| `topics.<t>.stale_zero_published` | Grows only when the operator stops sending | Grows while the operator is still driving: the link is too slow or lossy for the rate, or `stale_after_ms` is shorter than the gap between commands |
 | `inbound.in_unlisted_topic` | 0 | A peer sends a topic you did not list |
 
 A small health check for a watchdog or a fleet dashboard:
@@ -283,14 +302,22 @@ the radio is slow and multicast discovery floods it.
    `config/operator_station.yaml`). The robot dials the laptop's radio
    address; set `transport.lan.listen_host` on the laptop to its radio
    interface address so port 7878 is not exposed elsewhere.
-3. Use `on_link_loss: publish_zero` on `cmd_vel` and keep your robot's own
-   command timeout as well; the bridge's zero is an extra stop, not the only
-   one.
+3. On `cmd_vel` set `stale_after_ms` (for example 500, a few times the
+   gap between commands) and `on_link_loss: publish_zero`, and keep your
+   robot's own command timeout as well; the bridge's zero is an extra stop,
+   not the only one. `stale_after_ms` is what stops the robot quickly when
+   the radio goes quiet: link-loss detection alone takes about 30 s on Linux
+   in that case.
 
 This is the setup CI exercises: two graphs that cannot see each other,
 joined only by two bridges over a TCP peer stream.
 
 ### Several robots sharing a topic
+
+Three bridges in a full mesh sharing a `both` topic are tested at the SDK
+level (`test/sdk/test_trust_and_fleet.py`, without ROS); the ROS end-to-end
+test uses two bridges, so test a fleet of three or more in ROS yourself
+before relying on it.
 
 Each robot lists the others as peers with a namespace, and lists the shared
 topic with `direction: both` (`config/fleet_shared_topic.yaml`). Robot 3

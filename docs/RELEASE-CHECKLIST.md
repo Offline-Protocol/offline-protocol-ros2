@@ -1,6 +1,6 @@
 # Release checklist (internal)
 
-This repository is private. Version 0.1.0 is released only as a tag and a
+This repository is private. Versions 0.1.0 and 0.1.1 are released only as a tag and a
 GitHub Release inside it. Nothing is published to a public registry until
 every item under "Before public distribution" is done.
 

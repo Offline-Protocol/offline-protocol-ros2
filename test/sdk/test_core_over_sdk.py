@@ -22,6 +22,7 @@ pytest.importorskip("offline_protocol_sdk")
 from offline_protocol_ros2.config import parse_config  # noqa: E402
 from offline_protocol_ros2.core import BridgeCore  # noqa: E402
 from offline_protocol_ros2.identity import main as identity_main  # noqa: E402
+from offline_protocol_ros2.mesh import MeshLink  # noqa: E402
 
 
 def free_port() -> int:
@@ -78,8 +79,25 @@ def address_of(cfg_dict, tmp, capsys):
     return capsys.readouterr().out.strip().splitlines()[-1]
 
 
+class EventLog:
+    """Records the ``encrypted`` flag of every message event the SDK hands
+    to any MeshLink in this test."""
+
+    def __init__(self, monkeypatch):
+        self.flags = []
+        orig = MeshLink._handle_event
+
+        def wrapped(link, event):
+            if event.get("type") == "message_received":
+                self.flags.append(event.get("encrypted"))
+            return orig(link, event)
+
+        monkeypatch.setattr(MeshLink, "_handle_event", wrapped)
+
+
 @pytest.fixture
 def pair(capsys, monkeypatch):
+    events = EventLog(monkeypatch)
     tmp = tempfile.mkdtemp(prefix="opros2-")
     monkeypatch.setenv("OPROS2_KEY_A", secrets.token_hex(32))
     monkeypatch.setenv("OPROS2_KEY_B", secrets.token_hex(32))
@@ -107,6 +125,8 @@ def pair(capsys, monkeypatch):
          "on_link_loss": "publish_zero"},
         {"topic": "/both", "type": "std_msgs/msg/String", "direction": "both", "max_rate_hz": 100},
         {"topic": "/secret", "type": "std_msgs/msg/String", "direction": "in"},
+        {"topic": "/cmd_watch", "type": "geometry_msgs/msg/Twist", "direction": "in",
+         "max_rate_hz": 100, "stale_after_ms": 300},
     ]
     b["topics"] = [
         {"topic": "/chatter", "type": "std_msgs/msg/String", "direction": "in",
@@ -120,6 +140,8 @@ def pair(capsys, monkeypatch):
         {"topic": "/both", "type": "std_msgs/msg/String", "direction": "both",
          "remap": "/both", "max_rate_hz": 100},
         {"topic": "/secret", "type": "std_msgs/msg/String", "direction": "out"},
+        {"topic": "/cmd_watch", "type": "geometry_msgs/msg/Twist", "direction": "out",
+         "delivery": "latest", "max_rate_hz": 50},
     ]
     ra, rb = Recorder(), Recorder()
     core_a = BridgeCore(parse_config(a), publish=ra.publish, publish_zero=ra.zero)
@@ -127,13 +149,15 @@ def pair(capsys, monkeypatch):
     core_a.start()
     core_b.start()
     until(lambda: core_a.mesh.link_up(addr_b) and core_b.mesh.link_up(addr_a), 45, "session")
-    yield core_a, core_b, ra, rb
+    yield core_a, core_b, ra, rb, events
     core_b.stop()
     core_a.stop()
 
 
 def test_everything_over_one_link(pair):
-    core_a, core_b, ra, rb = pair
+    core_a, core_b, ra, rb, events = pair
+    # Boot ids carry a run counter kept in the state directory.
+    assert core_a.boot.startswith("1.") and core_b.boot.startswith("1.")
 
     # Reliable: every message arrives, in order, under the peer namespace.
     for i in range(20):
@@ -182,6 +206,24 @@ def test_everything_over_one_link(pair):
     assert ra.on("/both") == []
     assert core_b.topic_stats["/both"].get("echo_suppressed") == 1
 
+    # Staleness watchdog: B sends commands, then goes quiet with the link
+    # still up; A publishes one zero about 300 ms after the last command.
+    for i in range(10):
+        core_b.on_local("/cmd_watch", f"w{i}".encode())
+        time.sleep(0.05)
+    until(lambda: ra.on("/cmd_watch")[-1:] == [b"w9"], 10, "last watched command")
+    t_last = time.monotonic()
+    until(lambda: ra.on("/cmd_watch")[-1:] == [b"ZERO"], 5, "zero after silence")
+    quiet = time.monotonic() - t_last
+    assert quiet < 2.0, quiet
+    assert core_a.mesh.link_up(core_b.address), "the zero came from the watchdog, not link loss"
+    assert core_a.topic_stats["/cmd_watch"]["stale_zero_published"] == 1
+    time.sleep(1.0)
+    assert ra.on("/cmd_watch").count(b"ZERO") == 1, "one zero per silence"
+
+    # Every message the SDK delivered in this test was reported encrypted.
+    assert len(events.flags) >= 30 and all(f is True for f in events.flags), events.flags[:5]
+
     # Link loss: stopping B makes A publish a zero Twist on /cmd_vel.
     core_b.stop()
     until(lambda: ra.on("/cmd_vel")[-1:] == [b"ZERO"], 30, "zero on link loss")
@@ -193,14 +235,61 @@ def test_everything_over_one_link(pair):
 
 
 def test_wrong_store_key_is_refused(capsys, monkeypatch):
+    import yaml
     tmp = tempfile.mkdtemp(prefix="opros2-key-")
     cfg = base("robot_k", os.path.join(tmp, "k"), free_port(), "OPROS2_KEY_K")
     monkeypatch.setenv("OPROS2_KEY_K", secrets.token_hex(32))
-    assert address_of(cfg, tmp, capsys).startswith("off1")
+    first = address_of(cfg, tmp, capsys)
+    assert first.startswith("off1")
     monkeypatch.setenv("OPROS2_KEY_K", secrets.token_hex(32))
-    with pytest.raises(Exception):
-        address_of(cfg, tmp, capsys)
-    capsys.readouterr()
+    path = os.path.join(tmp, "k-id.yaml")
+    with open(path, "w") as fh:
+        yaml.safe_dump(cfg, fh)
+    assert identity_main(["--config", path]) == 2
+    err = capsys.readouterr().err
+    assert "could not open the identity" in err and "another store key" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores modes")
+def test_unwritable_state_dir_is_explained(capsys, monkeypatch, tmp_path):
+    import yaml
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        monkeypatch.setenv("OPROS2_KEY_P", secrets.token_hex(32))
+        cfg = base("robot_p", str(locked / "state"), free_port(), "OPROS2_KEY_P")
+        path = tmp_path / "p.yaml"
+        path.write_text(yaml.safe_dump(cfg))
+        assert identity_main(["--config", str(path)]) == 2
+        err = capsys.readouterr().err
+        assert "cannot create or open the state directory" in err and "install -d" in err
+    finally:
+        locked.chmod(0o700)
+
+
+def test_engine_failure_after_start_is_reported(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPROS2_KEY_F", secrets.token_hex(32))
+    cfg = base("robot_f", str(tmp_path / "f"), free_port(), "OPROS2_KEY_F")
+    core = BridgeCore(parse_config(cfg), publish=lambda *a: None)
+    core.start()
+    assert not core.mesh.failed
+    # Simulate the engine's loop dying underneath the bridge.
+    core.mesh._loop.call_soon_threadsafe(core.mesh._main_task.cancel)
+    until(lambda: core.mesh.failed, 20, "failure noticed")
+    assert core.mesh.failure is not None
+    # Later wakes do not wedge: the flag is cleared when nothing can run.
+    core.on_local("/nothing", b"x")
+    core._wake()
+    assert core._wake_pending is False
+    core.stop()
+    # A clean stop is not a failure.
+    core2 = BridgeCore(parse_config(base("robot_g", str(tmp_path / "g"), free_port(),
+                                         "OPROS2_KEY_F")), publish=lambda *a: None)
+    core2.start()
+    core2.stop()
+    assert not core2.mesh.failed
 
 
 def test_missing_store_key_is_reported(capsys, monkeypatch, tmp_path):

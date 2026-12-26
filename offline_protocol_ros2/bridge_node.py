@@ -31,6 +31,10 @@ from .config import ConfigError, TopicConfig, effective_qos, load_config
 from .core import BridgeCore
 
 
+class MeshFailed(RuntimeError):
+    """The Offline Protocol engine stopped while the node was running."""
+
+
 def _qos(topic: TopicConfig, role: str) -> QoSProfile:
     q = effective_qos(topic, role)
     return QoSProfile(
@@ -106,6 +110,7 @@ class BridgeNode(Node):
             f"{len(self.cfg.peers)} peers"
         )
         self.create_timer(self.cfg.status_period_s, self._bridge_publish_status)
+        self.create_timer(1.0, self._bridge_check_mesh)
 
     # Called on the mesh thread. rclpy publishers are safe to use from
     # another thread than the executor's.
@@ -122,6 +127,13 @@ class BridgeNode(Node):
     def _bridge_publish_zero(self, local: str, topic: TopicConfig) -> None:
         msg = self._bridge_types[topic.topic]()
         self._bridge_pubs[local].publish(serialize_message(msg))
+
+    def _bridge_check_mesh(self) -> None:
+        # A node whose engine has died would keep spinning and bridge
+        # nothing; ending the process lets launch respawn or systemd
+        # Restart=on-failure start a fresh one.
+        if self.core.mesh.failed:
+            raise MeshFailed(f"the Offline Protocol engine stopped: {self.core.mesh.failure!r}")
 
     def _bridge_publish_status(self) -> None:
         status = self.core.status()
@@ -144,6 +156,9 @@ def main(args=None) -> int:
         code = 2
     except KeyboardInterrupt:
         pass
+    except MeshFailed as exc:
+        print(f"offline_protocol_bridge: {exc}; exiting so it can be restarted", file=sys.stderr)
+        code = 1
     except Exception as exc:
         # rclpy raises ExternalShutdownException when stopped by a signal.
         if type(exc).__name__ != "ExternalShutdownException":

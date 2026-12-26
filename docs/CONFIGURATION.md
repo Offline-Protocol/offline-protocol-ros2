@@ -21,6 +21,22 @@ The file has four sections: `bridge`, `transport`, `peers` and `topics`.
 `config/bridge_params.yaml` is a parameter file you can pass with
 `--params-file` or to `bridge_with_params.launch.py`.
 
+## Launch arguments
+
+| Launch file | Argument | Default | Meaning |
+|---|---|---|---|
+| `bridge.launch.py` | `config_file` | (required) | Path to the bridge YAML |
+| | `node_name` | `offline_protocol_bridge` | Node name |
+| | `namespace` | empty | Node namespace |
+| | `log_level` | `info` | As the `log_level` parameter |
+| | `respawn` | `true` | Restart the node 2 s after it exits |
+| `bridge_with_params.launch.py` | `params_file` | (required) | ROS 2 parameter file that sets `config_file` |
+| | `respawn` | `true` | As above |
+
+Both launch files check the configuration, the message types and the store
+key before starting the node and end the launch on a problem, so a broken
+file is not respawned forever.
+
 ## Environment
 
 | Variable | Meaning |
@@ -33,7 +49,7 @@ The file has four sections: `bridge`, `transport`, `peers` and `topics`.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | (required) | This bridge's name. Letters, digits, `_`, `.`, `-`, up to 64. Carried in every envelope and used as the SDK profile |
-| `state_dir` | path | (required) | Where the sealed identity (`mls/`) and the SDK's delivery state (`state/`) live. `~` and `$VARS` are expanded. Must persist across restarts and be writable only by the bridge's user |
+| `state_dir` | path | (required) | Where the sealed identity (`mls/`), the SDK's delivery state (`state/`) and the bridge's run counter (`bridge_boot_counter`) live. `~` and `$VARS` are expanded. Must persist across restarts and be writable only by the bridge's user. Create it for that user before the first run (`sudo install -d -m 700 -o <user> <dir>`) when its parent is not writable, as with `/var/lib` |
 | `store_key_env` | string | `OFFLINE_PROTOCOL_STORE_KEY` | Name of the environment variable that holds the store key |
 | `app_label` | string | `offline-protocol-ros2` | SDK application label. Leave it unless you run several unrelated meshes |
 | `status_topic` | topic | `/offline_protocol_bridge/status` | Where the bridge publishes its status (`std_msgs/msg/String`, JSON) |
@@ -86,7 +102,8 @@ A list. Only topics listed here cross, in the listed direction.
 | `queue_depth` | integer | `10` | `reliable` only: outbound messages held while waiting for the rate limit, oldest dropped when full. `0` means no queue: over-rate messages are dropped |
 | `priority` | `low`, `medium`, `high`, `critical` | `medium` | SDK message priority |
 | `validate` | bool | `true` | Inbound: check the bytes deserialize as `type` before publishing |
-| `on_link_loss` | `none`, `publish_zero` | `none` | Inbound only: when a peer feeding this topic goes down, publish one default-constructed message (a zero Twist for `cmd_vel`) on each local name it feeds |
+| `on_link_loss` | `none`, `publish_zero` | `none` | Inbound only: when the bridge sees a peer feeding this topic go down, publish one default-constructed message (a zero Twist for `cmd_vel`) on each local name it feeds. A closed stream is seen within `link_check_period_s`; a radio that goes silent is seen only when the SDK's TCP keepalive gives up, about 30 s on Linux. Pair it with `stale_after_ms` for anything that moves |
+| `stale_after_ms` | integer | `0` (off) | Inbound only: when nothing has been published from a peer on this topic for this many milliseconds, publish one default-constructed message on that peer's local name. Armed by each message, so one silence gives one zero, and nothing is published before the first message. Works while the link still looks up. 0, or 50 to 3600000. Pick a few times the sender's normal gap (500 for a 10 to 20 Hz `cmd_vel`). Checked every fifth of the shortest `stale_after_ms`, between 20 and 250 ms |
 | `qos` | mapping | see below | Local QoS for the bridge's subscription and publisher |
 
 ### `delivery`
@@ -151,6 +168,7 @@ topics:
     max_rate_hz: 20
     max_message_bytes: 256
     on_link_loss: publish_zero
+    stale_after_ms: 500
 ```
 
 More in `config/`: `robot.yaml`, `operator_station.yaml`,
@@ -166,15 +184,17 @@ Every `status_period_s` the bridge publishes one JSON document on
 {
   "bridge": "robot1",
   "address": "off1q...",
-  "boot": "5c50628a16e8f072",
+  "boot": "7.5c50628a16e8",
   "peers": [{"name": "operator", "address": "off1q...", "link_up": true, "connected": true, "session": true}],
-  "mesh": {"sent": 120, "send_errors": 0, "no_link_drops": 3, "received": 40, "events_failed": 0},
+  "mesh": {"sent": 120, "send_errors": 0, "no_link_drops": 3, "received": 40, "events_failed": 0,
+           "unknown_sender": 0, "unencrypted_dropped": 0},
   "inbound": {"in_unlisted_topic": 0, "link_up_events": 1},
   "topics": {
     "/robot1/pose": {"sent": 60, "out_offered": 300, "out_sent": 60, "out_replaced_latest": 240,
                      "out_dropped_oversize": 0, "out_dropped_rate": 0, "out_dropped_queue_full": 0,
                      "out_pending": 0},
-    "/robot1/cmd_vel": {"published": 40, "in_rate": 2, "link_loss_zero_published": 1}
+    "/robot1/cmd_vel": {"published": 40, "in_rate": 2, "stale_zero_published": 2,
+                        "link_loss_zero_published": 1}
   }
 }
 ```
@@ -183,6 +203,11 @@ Every `status_period_s` the bridge publishes one JSON document on
 ros2 topic echo /offline_protocol_bridge/status --field data
 ```
 
-Counters only appear once they are non-zero (outbound counters always
-appear). Every inbound drop reason is listed in
-[ARCHITECTURE.md](ARCHITECTURE.md#message-flow-inbound).
+Counters only appear once they are non-zero (outbound counters and the
+`mesh` counters always appear). `boot` is this run's id: the run counter,
+a dot, and random hex. Every inbound drop reason is listed in
+[ARCHITECTURE.md](ARCHITECTURE.md#message-flow-inbound). Messages refused by
+the mesh layer before the bridge's rules (an identity not in `peers`, or a
+message the SDK reports as not encrypted) are counted twice: in `mesh`
+(`unknown_sender`, `unencrypted_dropped`) and in `inbound`
+(`in_unknown_peer`, `in_unencrypted`).

@@ -10,6 +10,21 @@ ros2 topic echo /offline_protocol_bridge/status --field data
 For more detail, run the node with `-p log_level:=debug`, which also turns on
 the SDK's own event log.
 
+## `identity` fails
+
+| Message | Cause and fix |
+|---|---|
+| `cannot create or open the state directory /var/lib/...: Permission denied` | A normal user cannot create directories under `/var/lib`. Create it for the user that runs the bridge (`sudo install -d -m 700 -o "$USER" <dir>`, or `-o ros` for the systemd unit's user) and run `identity` as that user (`sudo -u ros -E ...`) |
+| `could not open the identity in <dir>: ...` | The state directory was created with a different store key, or a bridge is running with it. Use the original key, or stop the bridge first. Do not delete the directory unless you accept a new address |
+| `environment variable ... is not set` | Export the store key first |
+
+## `ros2 launch` ends with `configuration error`
+
+The launch files check the configuration file, the message types and the
+store key before starting the node. The message after `configuration error:`
+names the problem; the table below applies to it as well. Nothing is started
+or respawned until it is fixed.
+
 ## The node exits at start-up
 
 | Message | Cause and fix |
@@ -57,7 +72,8 @@ Look at the sender's `topics.<topic>` counters, then the receiver's.
 | `in_type_mismatch` | The two sides configured different types | Use the same `type` on both sides |
 | `in_oversize`, `in_rate` | The receiver's own limits are lower than the sender's | Align the two configurations |
 | `in_peer_not_allowed` | The topic's `peers` list on the receiver excludes this sender | Add the peer name |
-| `in_unknown_peer` | The sender's address is not in the receiver's `peers` | Add it, with the right address |
+| `in_unknown_peer` (and `mesh.unknown_sender`) | The sender's address is not in the receiver's `peers`. These are dropped before any other check | Add it, with the right address, if it is a bridge you want to hear from |
+| `in_unencrypted` (and `mesh.unencrypted_dropped`) | The SDK delivered a message it reports as not encrypted | Should not happen between two bridges; check both run SDK 0.36.0 with the bridge's own configuration |
 | `in_stale` | A `latest` message older than one already published | Normal after reordering; no action |
 | `in_invalid_payload` | The bytes do not deserialize as the type | The sender's message definition differs (different package version) |
 | Receiver `published` grows but your node sees nothing | Local QoS or discovery | Check `ros2 topic info -v` on the receiving side. After a bridge restart a new publisher must be discovered again; use `qos.durability: transient_local` on inbound `reliable` topics so late subscribers get the last messages |
@@ -65,10 +81,31 @@ Look at the sender's `topics.<topic>` counters, then the receiver's.
 ## The robot keeps moving when the operator disconnects
 
 `on_link_loss: publish_zero` publishes one zero message when the bridge
-notices the link is down, which takes up to `link_check_period_s` plus the
-time the transport needs to notice (immediate for a closed TCP stream,
-longer for a radio that silently stops passing traffic). Always keep a
-command timeout in your base controller as well.
+notices the link is down. That is within `link_check_period_s` (0.5 s) when
+the stream closes, but when a radio silently stops passing traffic it takes
+until TCP gives up on the stream: about 30 s on Linux (the SDK's keepalive
+of 15 s idle plus 3 probes 5 s apart, and a 30 s limit on unacknowledged
+data), and possibly longer on macOS. During that time the last `latest`
+command stays applied.
+
+Set `stale_after_ms` on the command topic (for example 500 for commands at
+10 to 20 Hz). The bridge then publishes a zero when no command has arrived
+for that long, whatever the link state says. `topics./cmd_vel.stale_zero_published`
+counts them. Always keep a command timeout in your base controller as well.
+
+## The robot stops while the operator is still driving
+
+`stale_zero_published` grows during normal driving: commands arrive with
+gaps longer than `stale_after_ms`. Check the sender's `out_replaced_latest`
+and the receiver's `in_rate` and `in_stale`; lower the command rate to what
+the link carries, or raise `stale_after_ms` to a few times the real gap.
+
+## The bridge exits with `the Offline Protocol engine stopped`
+
+The SDK's event loop ended while the node was running. The node exits with
+code 1 on purpose, so launch respawn or systemd `Restart=on-failure` starts a
+fresh one. If it repeats, run with `-p log_level:=debug` and include the log
+in a report.
 
 ## High latency or bursts
 

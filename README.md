@@ -58,12 +58,17 @@ in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 This runs two isolated ROS graphs on one machine (domains 11 and 22, discovery
 limited to localhost) and joins them only through two bridges.
 
-You need ROS 2 Humble or Jazzy installed and sourced.
+You need ROS 2 Humble or Jazzy installed and sourced. The repository is
+private for now: cloning it needs a GitHub account with access to the
+Offline-Protocol organization. Without access, use a release tarball from
+someone who has it (see Install).
 
 ```bash
-# 1. The SDK (Ubuntu 24.04 needs the first line; it is harmless on 22.04)
+# 1. The SDK and colcon (Ubuntu 24.04 needs the first line; it is harmless
+#    on 22.04). colcon ships in the ros-base images but not with a plain
+#    apt install of ros-<distro>-desktop.
 export PIP_BREAK_SYSTEM_PACKAGES=1
-sudo apt install -y python3-pip
+sudo apt install -y python3-pip python3-colcon-common-extensions
 pip3 install offline-protocol-sdk==0.36.0
 
 # 2. This package
@@ -94,8 +99,9 @@ ROS_DOMAIN_ID=11 ros2 topic pub -r 1 /chatter std_msgs/msg/String "{data: hello 
 # Terminal 4: receive on robot B, under robot A's namespace
 ROS_DOMAIN_ID=22 ros2 topic echo /robot_a/chatter
 
-# Terminal 5: drive robot A from robot B, then stop terminal 2 and watch
-# robot A's /cmd_vel drop to zero
+# Terminal 5: drive robot A from robot B. Then stop the publisher
+# (`kill %1`) or terminal 2, and watch robot A's /cmd_vel drop to zero
+# about a second later
 ROS_DOMAIN_ID=22 ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.2}}" &
 ROS_DOMAIN_ID=11 ros2 topic echo /cmd_vel
 ```
@@ -107,12 +113,19 @@ shows the link state and every counter. CI runs this quickstart with the
 ### On two machines
 
 1. Install the SDK and the package on both (see Install).
-2. On each machine create a store key and an identity:
+2. On each machine create the state directory named in the configuration
+   (the examples use `/var/lib/offline-protocol-ros2/<name>`, which a normal
+   user cannot create), a store key and an identity:
 
    ```bash
+   sudo install -d -m 700 -o "$USER" /var/lib/offline-protocol-ros2/robot1
    export OFFLINE_PROTOCOL_STORE_KEY=$(openssl rand -hex 32)   # keep this safe
    ros2 run offline_protocol_ros2 identity --config robot.yaml  # prints off1...
    ```
+
+   If the bridge will run as a service user (the systemd unit uses `ros`),
+   give the directory to that user instead and run `identity` as it:
+   `sudo -u ros -E ros2 run offline_protocol_ros2 identity --config robot.yaml`.
 
 3. Put each machine's address in the other's `peers` list, with an
    `endpoint` (`ip:7878`) on at least one side, and start both bridges.
@@ -126,7 +139,7 @@ launch files, systemd, containers and several deployment recipes.
 
 | Option | How | Notes |
 |---|---|---|
-| From source | `colcon build` in your workspace, as in the quickstart | Any distro the SDK has wheels for |
+| From source | `colcon build` in your workspace, as in the quickstart | Tested on Humble and Jazzy only. Other distros on a platform the SDK has wheels for may work but are not tested |
 | Release tarball | Unpack `offline-protocol-ros2-<version>-<distro>-linux-<arch>.tar.gz` into `/opt/offline_protocol_ros2` and `source /opt/offline_protocol_ros2/install/setup.bash` | Built in CI for Humble and Jazzy on x86_64 and aarch64, and installed into a clean ROS image as a check |
 | Container | `docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy .`; see `docker/compose.example.yaml` | CI runs the whole test suite inside this image |
 
@@ -151,7 +164,7 @@ peers:
 topics:
   - {topic: /robot1/pose, type: geometry_msgs/msg/PoseStamped, direction: out, max_rate_hz: 5, max_message_bytes: 512}
   - {topic: /robot1/events, type: std_msgs/msg/String, direction: out, delivery: reliable, ttl_ms: 600000}
-  - {topic: /robot1/cmd_vel, type: geometry_msgs/msg/Twist, direction: in, peers: [operator], on_link_loss: publish_zero}
+  - {topic: /robot1/cmd_vel, type: geometry_msgs/msg/Twist, direction: in, peers: [operator], on_link_loss: publish_zero, stale_after_ms: 500}
 ```
 
 | Per-topic option | What it does |
@@ -160,7 +173,8 @@ topics:
 | `delivery` | `latest` (default): newest value only, nothing queued while the link is down. `reliable`: queued by the SDK until the peer is back or `ttl_ms` passes |
 | `max_rate_hz`, `max_message_bytes` | Enforced by the sender and again by the receiver |
 | `peers`, `remap`, peer `namespace` | Who a topic goes to or comes from, and the local name it lands on |
-| `on_link_loss: publish_zero` | Publish one zero message (a zero Twist) when the link drops |
+| `stale_after_ms` | Publish one zero message (a zero Twist) when nothing has arrived from a peer for this long, even if the link still looks up |
+| `on_link_loss: publish_zero` | Publish one zero message when the bridge sees the link drop. A closed stream is seen at once; a radio that goes silent is seen only after about 30 s on Linux (TCP keepalive in the SDK), so use `stale_after_ms` for anything that moves |
 | `qos`, `priority`, `queue_depth`, `validate` | Local QoS, SDK priority, outbound queue, deserialization check |
 
 Every option, default and range is in
@@ -173,11 +187,20 @@ file at start-up and names the key that is wrong.
   each extra hop. Over a LAN or IP radio, the radio sets the limit. Size your
   topics for the slowest link you will meet.
 - **Latency.** On loopback in CI, publish to receive through both bridges
-  for a reliable `String` measured 6.6 to 8.1 ms at the median and under
-  11 ms at p95 across the four Humble and Jazzy jobs (the latency test prints
-  its numbers in the CI log). That is the bridge and SDK overhead with no
-  radio. Over radios and multiple hops expect hundreds of milliseconds to
-  seconds.
+  for a reliable `String` is usually in the single-digit milliseconds at the
+  median, with p95 under about 20 ms, across the Humble and Jazzy jobs. On
+  shared CI runners an occasional job is much slower: during 0.1.1 testing
+  one job measured a 79 ms median and a 267 ms p95. The latency test
+  prints its numbers in each CI log and only fails above a 500 ms median.
+  That is the bridge and SDK overhead with no radio. Over radios and multiple hops
+  expect hundreds of milliseconds to seconds.
+- **Noticing a dead link.** A peer whose process stops or whose stream
+  closes is seen as down within about a second. A radio that silently stops
+  passing traffic is seen as down only when TCP keepalive in the SDK gives
+  up: about 30 s on Linux (15 s idle, then three probes 5 s apart, and a
+  30 s limit on unacknowledged data), and possibly longer on macOS. Use
+  `stale_after_ms` on command topics so a robot stops in well under a
+  second instead.
 - **Message size.** At most 190000 bytes of serialized message per message
   (the SDK's 256 KiB text limit after base64). The default per-topic limit is
   64 KiB; keep real topics much smaller.
@@ -186,7 +209,7 @@ file at start-up and names the key that is wrong.
   throttled or summarised topic instead (`topic_tools throttle`).
 - **Fan-out.** Each message is sent once per peer, so traffic grows with the
   number of peers on a topic.
-- **Not in 0.1.0:** ROS services and actions, parameters, `/tf` aggregation,
+- **Not in 0.1.x:** ROS services and actions, parameters, `/tf` aggregation,
   and bridging between different ROS distros (Humble and Jazzy use the same
   serialization for unchanged message definitions, but this is not tested).
 - `latest` topics use the SDK's ephemeral sends, which go over a live direct
@@ -195,8 +218,11 @@ file at start-up and names the key that is wrong.
 ## Security model
 
 - **Encryption.** The SDK encrypts every message end to end in an MLS
-  (RFC 9420) session between the two bridges. The bridge sets
-  `require_encryption`, so nothing is sent in clear text.
+  (RFC 9420) session between the two bridges. The bridge sets the SDK's
+  `require_encryption` option and drops any message the SDK reports as not
+  encrypted (`inbound.in_unencrypted`). CI checks that every message
+  delivered in its SDK tests was reported encrypted; it does not capture and
+  inspect the bytes on the wire.
 - **Identity.** Each bridge has its own key pair, generated on first start.
   Its address (`off1...`) is derived from the public key. The identity is
   stored in `bridge.state_dir`, sealed with ChaCha20-Poly1305 under a 32-byte
@@ -204,14 +230,21 @@ file at start-up and names the key that is wrong.
   cannot be opened, and a wrong key is refused rather than replaced.
 - **Who is trusted.** A bridge only publishes messages from addresses in its
   own `peers` list, only for topics it lists as `in` or `both`, only with the
-  configured type, size and rate. A stream the bridge dials is pinned to the
-  configured address.
+  configured type, size and rate. Messages from any other identity are
+  dropped before the bridge's rules see them and counted as
+  `inbound.in_unknown_peer`. A stream the bridge dials is pinned to the
+  configured address: if another identity answers at that endpoint, the
+  stream is closed. CI tests both with real SDK links.
 - **What is exposed on the local network.** One TCP port
   (`transport.lan.listen_port`, 7878 by default) on `listen_host`. Any device
   can connect and prove an Offline Protocol identity, but messages from
   unlisted identities are dropped. DNS-SD advertising is off by default. Set
   `listen_host` to the mesh or radio interface to keep the port off other
   networks.
+- **Relaying.** Like any Offline Protocol node, the bridge's SDK engine
+  relays other participants' sealed messages it receives toward their
+  recipients (it cannot read them), within the SDK's default relay rate
+  limits.
 - **What it does not protect.** Anything already on the robot's own DDS
   graph is outside the bridge's control; secure that with SROS2 or your
   middleware's own controls. Topic names, types and sizes are visible to the
@@ -225,9 +258,9 @@ on every pull request and on `main`.
 
 | Job | What it verifies |
 |---|---|
-| `Unit and SDK tests` (Python 3.10, 3.12) | `ruff` lint; configuration validation (every key, every error path, every shipped example file); envelope encoding and rejection of malformed input; token buckets, latest-value slot, bounded queue, inbound ordering, echo filter; every inbound drop rule of the core with a fake mesh; two bridge cores over a real SDK link on loopback (identity creation and reuse, MLS session, reliable delivery in order, latest coalescing at 5 Hz, sender size limit, type mismatch refused, direction, no echo on a `both` topic, zero Twist on link loss, latest values dropped while the link is down); the compose example parses |
-| `ROS 2 humble x86_64`, `ROS 2 humble aarch64`, `ROS 2 jazzy x86_64`, `ROS 2 jazzy aarch64` | Builds `docker/Dockerfile` (SDK from PyPI, package built with colcon) and runs all of the above inside it, plus `test/integration/test_two_graphs.py`: two ROS graphs in domains 11 and 22 with discovery limited to localhost, proven unable to see each other, joined only by two bridge nodes (`ros2 run`) over an SDK peer stream. It checks that `std_msgs/String` (reliable, complete and in order), `geometry_msgs/PoseStamped` (latest, rate-limited to 5 Hz, newest wins, never backwards), `sensor_msgs/LaserScan` (360 ranges intact) and `geometry_msgs/Twist` cross in the configured direction and not the other; unlisted topics do not cross; sender and receiver size limits; sender and receiver rate limits; type mismatch refused; a `both` topic does not loop; latency is reported; when one bridge is stopped the other publishes a zero Twist, drops latest values instead of queueing them, and delivers reliable messages queued during the outage once the bridge is restarted |
-| same jobs | Runs the README quickstart with the `ros2` CLI (`test/quickstart_smoke.sh`); packages the install space and installs that tarball into a clean `ros:<distro>-ros-base` image as a smoke test |
+| `Unit and SDK tests` (Python 3.10, 3.12) | `ruff` lint; configuration validation (every key, every error path, every shipped example file); envelope encoding and rejection of malformed input, including deeply nested JSON; token buckets, latest-value slot, bounded queue, inbound ordering per sender run, echo filter; every inbound drop rule of the core with a fake mesh, including senders refused by the mesh layer; the staleness watchdog with a fake clock; the launch preflight check. Over real SDK links on loopback: identity creation and reuse, a wrong store key and an unwritable state directory reported without a traceback (this one runs in these jobs only: the ROS jobs run as root, which ignores directory modes, and skip it), MLS session, reliable delivery in order, latest coalescing at 5 Hz, sender size limit, type mismatch refused, direction, no echo on a `both` topic, a zero after 300 ms of silence with the link still up, every delivered message reported encrypted, zero Twist on link loss, latest values dropped while the link is down, an engine that stops after start-up is detected; three bridges in a full mesh sharing a `both` topic (each message arrives once at each other bridge, no loops, also with one shared local name); an identity not in `peers` that connects and sends is dropped and counted; a dialled endpoint that answers with another identity is refused; the compose example parses |
+| `ROS 2 humble x86_64`, `ROS 2 humble aarch64`, `ROS 2 jazzy x86_64`, `ROS 2 jazzy aarch64` | Builds `docker/Dockerfile` (SDK from PyPI, package built with colcon) and runs all of the above inside it, plus `test/integration/test_two_graphs.py`: two ROS graphs in domains 11 and 22 with discovery limited to localhost, proven unable to see each other, joined only by two bridge nodes (`ros2 run`) over an SDK peer stream. It checks that `std_msgs/String` (reliable, complete and in order), `geometry_msgs/PoseStamped` (latest, rate-limited to 5 Hz, newest wins, never backwards), `sensor_msgs/LaserScan` (360 ranges intact) and `geometry_msgs/Twist` cross in the configured direction and not the other; unlisted topics do not cross; sender and receiver size limits; sender and receiver rate limits; type mismatch refused; a `both` topic does not loop; latency is reported; when the operator's bridge is paused (SIGSTOP, so its stream stays open and nothing is sent) robot A publishes a zero Twist about a second later from `stale_after_ms` while the link still reads as up; when one bridge is stopped the other publishes a zero Twist, drops latest values instead of queueing them, and delivers reliable messages queued during the outage once the bridge is restarted |
+| same jobs | Runs the README quickstart with the `ros2` CLI (`test/quickstart_smoke.sh`), including `bridge.launch.py` and `bridge_with_params.launch.py` starting a bridge from a good configuration, and `bridge.launch.py` ending, without starting the node, on a broken configuration or a missing store key; packages the install space and installs that tarball into a clean `ros:<distro>-ros-base` image as a smoke test |
 | `GitHub Release` (tags only) | Attaches the four tarballs, a source tarball and SHA-256 files, only if every job above passed |
 
 ## Not yet tested
@@ -236,14 +269,22 @@ on every pull request and on `main`.
   or IP mesh hardware. CI uses TCP peer streams on loopback only.
 - The internet relay (`transport.relay_url`) and DNS-SD discovery
   (`transport.lan.discover` / `advertise`).
-- Multi-hop delivery through a third device, and more than two bridges at
-  once.
+- Multi-hop delivery through a third device. More than two bridges inside
+  ROS: three bridges are tested at the SDK level (no ROS), the ROS test uses
+  two.
+- A radio that silently drops out, on real hardware. The roughly 30 s it
+  takes to notice comes from the SDK's TCP keepalive settings, not from a
+  measurement; the `stale_after_ms` path that covers it is tested with a
+  paused process.
+- The bridge node exiting after its engine stops: the detection is tested at
+  the SDK level, the process exit and the respawn that follows are not.
 - Throughput limits and long-running soak behaviour.
 - Bridging between Humble and Jazzy, or between different message package
   versions.
 - RMW implementations other than each distro's default (Fast DDS), including
   Cyclone DDS and Zenoh.
 - The systemd unit in `deploy/systemd/`.
+- ROS 2 distributions other than Humble and Jazzy.
 - Phones or other Offline Protocol apps on the same mesh.
 - Running on macOS (the SDK has a macOS arm64 wheel; only the non-ROS tests
   have been run there, by hand).

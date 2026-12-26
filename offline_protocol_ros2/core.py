@@ -10,9 +10,11 @@ message. Tests drive two cores over a real SDK link with fake callbacks.
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .config import BridgeConfig, PeerConfig, TopicConfig
@@ -31,6 +33,35 @@ def _inc(stats: Dict[str, int], key: str, n: int = 1) -> None:
     stats[key] = stats.get(key, 0) + n
 
 
+#: File in ``bridge.state_dir`` that counts the bridge's starts.
+BOOT_COUNTER_FILE = "bridge_boot_counter"
+
+
+def next_boot_id(state_dir: str) -> str:
+    """A boot id for this run: ``<n>.<random hex>``, where ``n`` is one more
+    than the last run's and is kept in ``state_dir``. Receivers use ``n`` to
+    tell a late message from an earlier run apart from the current run.
+
+    Falls back to random hex alone (the 0.1.0 form, which receivers handle
+    without ordering) when the counter cannot be read or written.
+    """
+    rand = secrets.token_hex(6)
+    path = Path(state_dir) / BOOT_COUNTER_FILE
+    try:
+        try:
+            last = int(path.read_text().strip() or "0")
+        except FileNotFoundError:
+            last = 0
+        n = last + 1
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(f"{n}\n")
+        os.replace(tmp, path)
+        return f"{n}.{rand}"
+    except (OSError, ValueError) as exc:
+        log.warning("cannot keep the run counter in %s (%s); using a random boot id", path, exc)
+        return secrets.token_hex(8)
+
+
 class BridgeCore:
     def __init__(
         self,
@@ -47,6 +78,7 @@ class BridgeCore:
         self._validate = validate
         self._publish_zero = publish_zero
         self._clock = clock
+        # Replaced by a counted id in start(), once the state directory exists.
         self.boot = secrets.token_hex(8)
         self.echo = EchoFilter()
         self._lock = threading.Lock()
@@ -75,13 +107,27 @@ class BridgeCore:
                 self._in_cfg[t.topic] = t
         self._wake_pending = False
         self._timer_at: Optional[float] = None
-        self.mesh = mesh_factory(cfg, on_message=self._on_mesh_message, on_link=self._on_link)
+        # Inbound staleness watchdog: (peer address, topic) -> time of the
+        # last publication, for topics with stale_after_ms. An entry is
+        # removed when its zero is published and added again by the next
+        # message, so each silence gives one zero.
+        self._last_rx: Dict[Tuple[str, str], float] = {}
+        stale = [t.stale_after_ms for t in cfg.topics if t.receives and t.stale_after_ms > 0]
+        self._stale_period: Optional[float] = (
+            min(0.25, max(0.02, min(stale) / 1000.0 / 5.0)) if stale else None
+        )
+        self.mesh = mesh_factory(
+            cfg, on_message=self._on_mesh_message, on_link=self._on_link, on_drop=self._on_mesh_drop
+        )
         self.address: Optional[str] = None
 
     # -- lifecycle ----------------------------------------------------------
 
     def start(self) -> str:
         self.address = self.mesh.start()
+        self.boot = next_boot_id(self.cfg.state_dir)
+        if self._stale_period is not None:
+            self.mesh.call_later(self._stale_period, self._stale_tick)
         return self.address
 
     def stop(self) -> None:
@@ -106,7 +152,11 @@ class BridgeCore:
             if self._wake_pending:
                 return
             self._wake_pending = True
-        self.mesh.call_soon(self._flush)
+        if not self.mesh.call_soon(self._flush):
+            # The mesh loop is not running (starting, stopping or dead):
+            # clear the flag so a later wake is not lost.
+            with self._lock:
+                self._wake_pending = False
 
     def _flush(self) -> None:
         """Runs on the mesh thread: sends whatever the limits allow now and
@@ -165,6 +215,9 @@ class BridgeCore:
         _inc(self.stats, "in_" + reason)
         if topic is not None and topic in self.topic_stats:
             _inc(self.topic_stats[topic], "in_" + reason)
+
+    def _on_mesh_drop(self, reason: str) -> None:
+        self._drop(None, reason)
 
     def _on_mesh_message(self, sender: str, text: str) -> None:
         peer = self.cfg.peer_by_address(sender)
@@ -233,7 +286,48 @@ class BridgeCore:
             log.exception("publishing %s failed", local)
             return False
         _inc(self.topic_stats[env.topic], "published")
+        if tcfg.stale_after_ms > 0:
+            with self._lock:
+                self._last_rx[(peer.address, env.topic)] = now
         return True
+
+    # -- inbound staleness ---------------------------------------------------
+
+    def _stale_tick(self) -> None:
+        """Runs on the mesh thread every few tens of milliseconds while any
+        topic has ``stale_after_ms``."""
+        try:
+            self.check_stale(self._clock())
+        except Exception:
+            log.exception("staleness check failed")
+        if self._stale_period is not None:
+            self.mesh.call_later(self._stale_period, self._stale_tick)
+
+    def check_stale(self, now: float) -> List[str]:
+        """Publishes a zero on every inbound name whose peer has been silent
+        for longer than its topic's ``stale_after_ms``; returns those names."""
+        due: List[Tuple[str, str]] = []
+        with self._lock:
+            for key, last in self._last_rx.items():
+                tcfg = self._in_cfg.get(key[1])
+                if tcfg is not None and (now - last) * 1000.0 >= tcfg.stale_after_ms:
+                    due.append(key)
+            for key in due:
+                del self._last_rx[key]
+        published: List[str] = []
+        for address, topic in due:
+            peer = self.cfg.peer_by_address(address)
+            tcfg = self._in_cfg[topic]
+            if peer is None or self._publish_zero is None:
+                continue
+            local = self.cfg.local_inbound_name(tcfg, peer)
+            try:
+                self._publish_zero(local, tcfg)
+                _inc(self.topic_stats[topic], "stale_zero_published")
+                published.append(local)
+            except Exception:
+                log.exception("staleness publish on %s failed", local)
+        return published
 
     # -- link loss ----------------------------------------------------------
 
@@ -254,6 +348,9 @@ class BridgeCore:
             if tcfg.peers and peer.name not in tcfg.peers:
                 continue
             local = self.cfg.local_inbound_name(tcfg, peer)
+            with self._lock:
+                # This silence already has its zero.
+                self._last_rx.pop((peer.address, tcfg.topic), None)
             try:
                 self._publish_zero(local, tcfg)
                 _inc(self.topic_stats[tcfg.topic], "link_loss_zero_published")
