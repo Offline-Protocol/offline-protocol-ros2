@@ -76,7 +76,7 @@ class BridgeNode(Node):
             self.cfg,
             publish=self._bridge_publish,
             validate=self._bridge_validate,
-            publish_zero=self._publish_zero,
+            publish_zero=self._bridge_publish_zero,
         )
         self._bridge_pubs: Dict[str, object] = {}
         self._bridge_subs = []
