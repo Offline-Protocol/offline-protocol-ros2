@@ -76,6 +76,12 @@ class Clocks:
         self.mono = 100.0
         self.wall = 1_800_000_000.0
 
+    def tick(self, seconds):
+        """Time passes: both clocks move (a wall clock that stands still
+        while the steady clock runs reads as our own clock being stepped)."""
+        self.mono += seconds
+        self.wall += seconds
+
 
 def make(tmp_path, cfg=None):
     c = copy.deepcopy(cfg or CFG)
@@ -121,7 +127,7 @@ def test_expiry_moves_by_how_far_the_peer_clock_is_ahead(tmp_path):
     from_peer(core, clocks, A, peer_wall=clocks.wall + 60.0)
     assert core.peer_clock_offset_ms(A) == pytest.approx(60_000, abs=1)
     core.mesh.sent.clear()
-    clocks.mono += 1
+    clocks.tick(1)
     core.on_local("/events", b"e2")
     by_peer = {s["to"]: s["ttl_ms"] for s in sends(core, "/events")}
     assert by_peer[A] == pytest.approx(65_000, abs=2)
@@ -173,7 +179,7 @@ def test_transient_local_topics_are_replayed_to_a_peer_whose_link_comes_up(tmp_p
         core.mesh.links[addr].up = False
     for i in range(3):
         core.on_local("/map", f"map{i}".encode())
-        clocks.mono += 0.01
+        clocks.tick(0.01)
     core.on_local("/info", b"info0")
     first = [decode(s["text"]) for s in sends(core, "/map")]
     assert [e.data for e in first] == [b"map0", b"map1", b"map2"]

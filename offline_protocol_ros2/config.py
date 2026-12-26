@@ -114,6 +114,9 @@ class BridgeConfig:
     link_check_period_s: float = 0.5
     max_pending_per_peer: int = 64
     max_pending_global: int = 1024
+    #: Seconds after start during which inbound ``reliable`` messages wait
+    #: for the local publisher to have a subscriber (0 = off).
+    startup_hold_s: float = 5.0
     transport: TransportConfig = field(default_factory=TransportConfig)
     peers: List[PeerConfig] = field(default_factory=list)
     topics: List[TopicConfig] = field(default_factory=list)
@@ -323,7 +326,7 @@ def parse_config(data: Any) -> BridgeConfig:
         (
             "name", "state_dir", "store_key_env", "app_label", "status_topic",
             "status_period_s", "link_check_period_s", "max_pending_per_peer",
-            "max_pending_global",
+            "max_pending_global", "startup_hold_s",
         ),
     )
     name = _str(b.get("name"), "bridge.name")
@@ -347,6 +350,8 @@ def parse_config(data: Any) -> BridgeConfig:
         cfg.max_pending_per_peer = _int(b["max_pending_per_peer"], "bridge.max_pending_per_peer", 1, 10_000)
     if "max_pending_global" in b:
         cfg.max_pending_global = _int(b["max_pending_global"], "bridge.max_pending_global", 1, 100_000)
+    if "startup_hold_s" in b:
+        cfg.startup_hold_s = _num(b["startup_hold_s"], "bridge.startup_hold_s", 0, 60)
 
     tr = _take(root.get("transport") or {}, "transport", ("lan", "ble", "relay_url"))
     if "lan" in tr:

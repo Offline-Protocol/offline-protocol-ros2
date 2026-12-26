@@ -174,7 +174,7 @@ jobs:
           docker run --rm --privileged \
             -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs -e OPROS2_NETEM=1 \
             opros2:${{ matrix.distro }} bash -ec "
-              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 faketime >/dev/null
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 iptables faketime >/dev/null
               cd /ws/src/offline_protocol_ros2
               python3 -m pytest -v -s -p no:cacheprovider -rA test/netem 2>&1 | tee /artifacts/netem.log
               exit \${PIPESTATUS[0]}

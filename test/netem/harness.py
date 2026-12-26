@@ -188,6 +188,10 @@ class Probe:
                       timeout_s=timeout)["ok"]
         assert ok, f"{self.m.name}: no subscriber on {topic}"
 
+    def wait_publishers(self, topic: str, n: int = 1, timeout: float = 30) -> None:
+        ok = self.cmd("wait_publishers", topic=topic, n=n, timeout=timeout + 5, timeout_s=timeout)["ok"]
+        assert ok, f"{self.m.name}: no publisher on {topic}"
+
     def close(self) -> None:
         try:
             self.proc.stdin.write(json.dumps({"op": "quit"}) + "\n")

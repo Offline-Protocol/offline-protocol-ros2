@@ -236,6 +236,16 @@ class Probe:
             time.sleep(0.05)
         return {"ok": False}
 
+    def cmd_wait_publishers(self, c):
+        """Waits until this graph knows ``n`` publishers on ``topic`` (for a
+        subscription made just before traffic starts)."""
+        deadline = time.monotonic() + float(c.get("timeout_s", 20))
+        while time.monotonic() < deadline:
+            if self.node.count_publishers(c["topic"]) >= int(c.get("n", 1)):
+                return {"ok": True}
+            time.sleep(0.05)
+        return {"ok": False}
+
     def cmd_now(self, c):
         return {"now": time.monotonic(), "wall": time.time()}
 

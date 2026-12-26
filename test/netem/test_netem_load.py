@@ -233,14 +233,11 @@ def test_qos_profiles():
                late_joiner=late)
 
 
-def test_hostile_client_on_the_listen_port():
-    """An attacker in a third namespace throws garbage, malformed frames,
-    slow idle connections and connection churn at the robot's listen port
-    while the operator's link carries traffic. The bridge stays up, the
-    existing link keeps working, memory stays bounded, and after the attack
-    a restarted operator bridge links again."""
+def hostile_world():
+    """A robot that listens, an operator that dials it, and an attacker
+    namespace with ten addresses of its own, with poses flowing."""
     net = Net(["robot", "operator", "attacker"])
-    with net:
+    try:
         robot, op, att = net["robot"], net["operator"], net["attacker"]
         robot.cfg["peers"] = [op.peer_entry(dial=False)]
         op.cfg["peers"] = [robot.peer_entry(dial=True, namespace="/robot")]
@@ -257,20 +254,47 @@ def test_hostile_client_on_the_listen_port():
         robot.probe.pub("/pose", POSE, count=100000, rate_hz=10, tag="P", job="pose")
         until(lambda: op.probe.keys("/robot/pose"), 30, "poses before the attack")
         time.sleep(2)
+    except BaseException:
+        net.close()
+        raise
+    return net, robot, op, att, sources
+
+
+def attack(net, att, robot, mode, secs, sources):
+    """Runs one attack from the attacker namespace; returns its counters and
+    how many poses reached the operator while it ran."""
+    op = net["operator"]
+    n = len(op.probe.keys("/robot/pose"))
+    t0 = time.monotonic()
+    fuzz = os.path.join(HERE, "stream_fuzz.py")
+    out = subprocess.run(["ip", "netns", "exec", att.ns, "python3", fuzz, robot.ip, str(PORT),
+                          mode, str(secs), *sources], capture_output=True, text=True, timeout=secs + 60)
+    counts = json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else out.stderr[-300:]
+    poses = len(op.probe.keys("/robot/pose")) - n
+    return counts, poses, round(time.monotonic() - t0, 1)
+
+
+def test_hostile_client_on_the_listen_port():
+    """An attacker in a third namespace throws garbage, malformed frames
+    (bodies up to 4 KiB), slow idle connections and connection churn at the
+    robot's listen port while the operator's link carries traffic. The
+    bridge stays up, the existing link keeps working, memory stays bounded,
+    and after the attack a restarted operator bridge links again."""
+    net, robot, op, att, sources = hostile_world()
+    with net:
         base = robot.rss_kb()
         watch = RssWatch(net)
         results = {}
-        fuzz = os.path.join(HERE, "stream_fuzz.py")
         for mode, secs in (("garbage", 20), ("frames", 20), ("churn", 15)):
-            n = len(op.probe.keys("/robot/pose"))
-            out = subprocess.run(["ip", "netns", "exec", att.ns, "python3", fuzz, robot.ip, str(PORT),
-                                  mode, str(secs), *sources], capture_output=True, text=True, timeout=secs + 60)
-            results[mode] = json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else out.stderr[-300:]
+            counts, poses, took = attack(net, att, robot, mode, secs, sources)
+            results[mode] = dict(counts, poses_during=poses, seconds=took) if isinstance(counts, dict) else counts
             assert robot.alive(), net.dump()
-            assert len(op.probe.keys("/robot/pose")) > n + secs * 5, f"poses stalled during {mode}"
+            # 10 Hz offered: at least half must get through during the attack.
+            assert poses > secs * 5, (f"poses stalled during {mode}", results[mode])
             assert robot.peer_up("operator") and op.peer_up("robot"), f"link dropped during {mode}"
         # Idle connections from ten addresses held open, and the operator's
         # bridge restarted in the middle: can it get a stream?
+        fuzz = os.path.join(HERE, "stream_fuzz.py")
         slow = subprocess.Popen(["ip", "netns", "exec", att.ns, "python3", fuzz, robot.ip, str(PORT), "slow",
                                  "60", *sources], stdout=subprocess.PIPE, text=True)
         time.sleep(10)
@@ -296,3 +320,45 @@ def test_hostile_client_on_the_listen_port():
         report("hostile-client", relink_while_idle_connections_held_s=linked_during, attack=results,
                rss_kb=[base, watch.peak_kb("robot")],
                mesh=robot.status().get("mesh"), inbound=robot.status().get("inbound"))
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "SDK 0.36.0 verifies an unauthenticated first frame of up to 1 MiB on its event loop "
+    "(about 1.3 s of CPU per 1 MiB frame), so anyone who can reach the listen port can stall "
+    "the bridge; see docs/SDK-ASKS.md. Strict: this starts failing when the SDK is fixed."))
+def test_large_unauthenticated_preambles_stall_the_bridge():
+    """Complete 64 KiB to 1 MiB first frames from an address that is not a
+    peer. Recorded as a known failure: poses do not keep flowing."""
+    net, robot, op, att, sources = hostile_world()
+    with net:
+        counts, poses, took = attack(net, att, robot, "bigpreamble", 20, sources)
+        report("hostile-big-preamble", attack=counts, poses_during=poses, seconds=took)
+        assert robot.alive(), net.dump()
+        assert poses > 20 * 5, f"poses stalled: {poses} in {took} s"
+
+
+def test_the_firewall_rule_from_the_docs_keeps_the_attack_out():
+    """The mitigation in the README: accept the listen port only from the
+    peers' addresses. With that rule in the robot's namespace the same
+    large-preamble attack, and the frames and churn attacks, from other
+    addresses do not slow the link."""
+    net, robot, op, att, sources = hostile_world()
+    with net:
+        rules = [
+            ["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(PORT), "-s", op.ip, "-j", "ACCEPT"],
+            ["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(PORT), "-j", "DROP"],
+        ]
+        for rule in rules:
+            robot.exec(*rule)
+        results = {}
+        for mode, secs in (("bigpreamble", 20), ("frames", 10), ("churn", 10)):
+            counts, poses, took = attack(net, att, robot, mode, secs, sources)
+            results[mode] = dict(counts, poses_during=poses, seconds=took) if isinstance(counts, dict) else counts
+            assert robot.alive(), net.dump()
+            assert poses > secs * 5, (f"poses stalled during {mode} behind the firewall", results[mode])
+            assert robot.peer_up("operator") and op.peer_up("robot"), f"link dropped during {mode}"
+        # The operator itself still gets in: restart it and it links again.
+        op.stop_bridge()
+        op.start_bridge()
+        until(lambda: op.peer_up("robot"), 60, "the operator linking through the firewall", net.dump)
+        report("hostile-behind-firewall", attack=results)

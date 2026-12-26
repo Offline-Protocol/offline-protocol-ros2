@@ -369,8 +369,17 @@ def test_clock_skew_and_a_clock_that_goes_backwards():
             op.probe.sub(t, ty, qos={"depth": 1000})
         robot.probe.sub("/ack", STR, qos={"depth": 1000})
         robot.probe.sub("/cmd_vel", TWIST)
+        # Every publisher the rounds use exists and is matched before the
+        # first round, so a message is never lost to DDS discovery (the
+        # probe keeps one publisher per topic across rounds).
         robot.probe.wait_subscribers("/events", STR)
+        robot.probe.wait_subscribers("/log", STR)
+        robot.probe.wait_subscribers("/pose", POSE)
         op.probe.wait_subscribers("/ack", STR)
+        op.probe.wait_subscribers("/cmd_vel", TWIST)
+        for t in ("/robot/events", "/robot/log", "/robot/pose"):
+            op.probe.wait_publishers(t)
+        robot.probe.wait_publishers("/ack")
         until(lambda: abs(robot.status().get("time", 0) - op.status().get("time", 0) + 60) < 5, 20,
               "the robot's bridge running 60 s behind")
         results = {}
@@ -388,6 +397,9 @@ def test_clock_skew_and_a_clock_that_goes_backwards():
             ak = [k for k in robot.probe.keys("/ack") if k.startswith(f"a{label}:")]
             results[label] = {"events_ttl5s": len(ev), "log_no_ttl": len(lg), "pose_latest": len(ps),
                               "ack_ttl5s": len(ak),
+                              "robot_out": {t: robot.topic(t) for t in ("/events", "/log", "/pose")},
+                              "op_in": {t: op.topic(t) for t in ("/events", "/log", "/pose")},
+                              "robot_ack": robot.topic("/ack"), "op_ack": op.topic("/ack"),
                               "op_status_peer": (op.status().get("peers") or [{}])[0],
                               "robot_status_peer": (robot.status().get("peers") or [{}])[0]}
 

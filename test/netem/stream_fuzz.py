@@ -8,7 +8,10 @@ Modes:
 - ``garbage``: connect, write random bytes, close; again and again.
 - ``frames``: length-prefixed frames (the SDK's u32 big-endian prefix) with
   random bodies and lengths at the edges: 0, 1, 95, 96, the 1 MiB ceiling
-  and one above it, 0xFFFFFFFF, a prefix with no body.
+  and one above it, 0xFFFFFFFF, a prefix with no body. At most 4 KiB of
+  body is sent, so a long length is a frame that never completes.
+- ``bigpreamble``: complete first frames of 64 KiB to 1 MiB of random bytes,
+  which the SDK reads and tries to verify as an identity preamble.
 - ``slow``: hold as many idle connections as the target accepts, from every
   source address given, saying nothing.
 - ``churn``: open and close connections as fast as possible.
@@ -55,11 +58,23 @@ def main() -> int:
                 s = connect(host, port, rng.choice(sources))
                 counts["connects"] += 1
                 length = rng.choice([0, 1, 95, 96, 97, 500, 65536, MAX_FRAME, MAX_FRAME + 1, 0xFFFFFFFF])
-                body_len = min(length, rng.choice([0, length, 64, 4096]), 2 * MAX_FRAME)
+                body_len = min(length, rng.choice([0, length, 64, 4096]), 4096)
                 data = length.to_bytes(4, "big") + os.urandom(body_len)
                 if rng.random() < 0.3:
                     # A second frame after the first.
                     data += (32).to_bytes(4, "big") + os.urandom(32)
+                try:
+                    s.sendall(data)
+                    counts["bytes"] += len(data)
+                    s.recv(65536)
+                except (socket.timeout, OSError):
+                    pass
+                s.close()
+            elif mode == "bigpreamble":
+                s = connect(host, port, rng.choice(sources))
+                counts["connects"] += 1
+                length = rng.choice([65536, 262144, MAX_FRAME])
+                data = length.to_bytes(4, "big") + os.urandom(length)
                 try:
                     s.sendall(data)
                     counts["bytes"] += len(data)

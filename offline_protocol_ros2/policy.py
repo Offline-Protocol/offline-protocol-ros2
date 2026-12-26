@@ -346,24 +346,37 @@ class ClockOffset:
     samples (the last ``window_s`` seconds, at most ``max_samples``) is the
     estimate: delay only ever adds to a sample. It follows a peer clock
     that jumps ahead at once, and one that jumps back within ``window_s``.
+
+    Our own wall clock can be stepped too (an NTP or GPS fix, an operator
+    setting the date). Pass ``local_ms``, our wall clock minus our steady
+    clock in milliseconds, to :meth:`add` and :meth:`peer_minus_local_ms`:
+    each sample is then kept relative to our steady clock, and a step of our
+    own clock shows in the estimate at once instead of after the next
+    envelope from the peer.
     """
 
     def __init__(self, window_s: float = 60.0, max_samples: int = 64) -> None:
         self.window_s = window_s
         self.max_samples = max_samples
-        self._samples: Deque[Tuple[float, float]] = deque()
+        # (steady time, our wall - peer stamp, our wall - steady) per sample.
+        self._samples: Deque[Tuple[float, float, float]] = deque()
 
-    def add(self, now: float, local_minus_peer_ms: float) -> None:
-        self._samples.append((now, local_minus_peer_ms))
+    def add(self, now: float, local_minus_peer_ms: float, local_ms: float = 0.0) -> None:
+        self._samples.append((now, local_minus_peer_ms, local_ms))
         while self._samples and (
             len(self._samples) > self.max_samples or not (0.0 <= now - self._samples[0][0] <= self.window_s)
         ):
             self._samples.popleft()
 
-    def peer_minus_local_ms(self) -> Optional[float]:
+    def peer_minus_local_ms(self, local_ms: Optional[float] = None) -> Optional[float]:
         """Positive when the peer's clock is ahead of ours; None before the
         first sample."""
         if not self._samples:
             return None
-        return -min(s for _, s in self._samples)
+        if local_ms is None:
+            return -min(s for _, s, _ in self._samples)
+        # Each sample's peer clock, relative to our steady clock, is
+        # (our wall - steady at the time) - sample; the least delayed one
+        # is the largest.
+        return max(w - s for _, s, w in self._samples) - local_ms
 

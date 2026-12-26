@@ -51,7 +51,7 @@ jobs:
             -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs -e OPROS2_NETEM=1 \
             -e OPROS2_SOAK_MINUTES=${{ inputs.minutes || '25' }} \
             opros2:${{ matrix.distro }} bash -ec "
-              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 faketime >/dev/null
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 iptables faketime >/dev/null
               cd /ws/src/offline_protocol_ros2
               python3 -m pytest -v -s -p no:cacheprovider -rA test/netem/test_netem_soak.py 2>&1 | tee /artifacts/soak.log
               exit \${PIPESTATUS[0]}

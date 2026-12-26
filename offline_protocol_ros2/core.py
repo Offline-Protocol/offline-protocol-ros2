@@ -85,6 +85,7 @@ class BridgeCore:
         publish: PublishFn,
         validate: Optional[ValidateFn] = None,
         publish_zero: Optional[ZeroFn] = None,
+        has_subscribers: Optional[Callable[[str], bool]] = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         mesh_factory: Callable[..., MeshLink] = MeshLink,
@@ -93,6 +94,8 @@ class BridgeCore:
         self._publish = publish
         self._validate = validate
         self._publish_zero = publish_zero
+        self._has_subscribers = has_subscribers
+        self._started_at: Optional[float] = None
         self._clock = clock
         self._wall = wall
         # Replaced by a counted id in start(), once the state directory exists.
@@ -159,6 +162,7 @@ class BridgeCore:
     def start(self) -> str:
         self.address = self.mesh.start()
         self.boot = next_boot_id(self.cfg.state_dir)
+        self._started_at = self._clock()
         if self._stale_period is not None:
             self.mesh.call_later(self._stale_period, self._stale_tick)
         self.mesh.call_later(BEACON_PERIOD_S, self._beacon_tick)
@@ -262,14 +266,19 @@ class BridgeCore:
 
     # -- peer clocks ----------------------------------------------------------
 
+    def _local_wall_minus_mono_ms(self) -> float:
+        """Our wall clock minus our steady clock. It changes only when our
+        own wall clock is stepped, which the peer clock estimates must
+        follow at once rather than at the peer's next envelope."""
+        return self._wall() * 1000.0 - self._clock() * 1000.0
+
     def peer_clock_ahead_ms(self, address: str) -> float:
-        est = self._clocks.get(address)
-        value = est.peer_minus_local_ms() if est is not None else None
+        value = self.peer_clock_offset_ms(address)
         return max(0.0, value) if value is not None else 0.0
 
     def peer_clock_offset_ms(self, address: str) -> Optional[float]:
         est = self._clocks.get(address)
-        return est.peer_minus_local_ms() if est is not None else None
+        return est.peer_minus_local_ms(self._local_wall_minus_mono_ms()) if est is not None else None
 
     def _note_clock(self, peer: PeerConfig, env: Envelope) -> None:
         if env.stamp_ns <= 0:
@@ -281,8 +290,9 @@ class BridgeCore:
         est = self._clocks.get(peer.address)
         if est is None:
             est = self._clocks[peer.address] = ClockOffset()
-        est.add(now, sample)
-        offset = est.peer_minus_local_ms()
+        local = self._local_wall_minus_mono_ms()
+        est.add(now, sample, local)
+        offset = est.peer_minus_local_ms(local)
         if offset is None or abs(offset) < CLOCK_WARN_MS:
             return
         last = self._clock_warned.get(peer.address)
@@ -404,12 +414,34 @@ class BridgeCore:
         if rate is None:
             rate = self._in_rate[key] = InboundRate(tcfg.max_rate_hz, now)
         held = self._held.get(key)
-        if held or not rate.allow(now):
+        waiting = tcfg.delivery == "reliable" and self._waiting_for_subscribers(
+            self.cfg.local_inbound_name(tcfg, peer), now
+        )
+        if held or waiting or not rate.allow(now):
             if tcfg.delivery != "reliable":
                 self._drop(env.topic, "rate")
                 return False
-            return self._hold(key, peer, tcfg, env, now)
+            return self._hold(key, peer, tcfg, env, now, waiting)
         return self._deliver(peer, tcfg, env, now)
+
+    #: Seconds between checks for a subscriber while reliable messages wait.
+    SUBSCRIBER_POLL_S = 0.05
+
+    def _waiting_for_subscribers(self, local: str, now: float) -> bool:
+        """True while, just after start, the publisher for ``local`` has no
+        subscriber yet. A restarted bridge gets the SDK's backlog of reliable
+        messages within a second, before DDS discovery has matched its new
+        publishers with the local subscribers; published then, the backlog
+        would be lost. So for at most ``startup_hold_s`` it waits."""
+        hold = self.cfg.startup_hold_s
+        if self._has_subscribers is None or hold <= 0 or self._started_at is None:
+            return False
+        if not (0.0 <= now - self._started_at < hold):
+            return False
+        try:
+            return not self._has_subscribers(local)
+        except Exception:
+            return False
 
     def hold_limit(self, tcfg: TopicConfig) -> int:
         """How many over-rate ``reliable`` messages one (peer, topic) may
@@ -418,10 +450,13 @@ class BridgeCore:
         that is more."""
         return max(3, self.cfg.max_pending_per_peer, math.ceil(tcfg.max_rate_hz * 5))
 
-    def _hold(self, key, peer: PeerConfig, tcfg: TopicConfig, env: Envelope, now: float) -> bool:
+    def _hold(
+        self, key, peer: PeerConfig, tcfg: TopicConfig, env: Envelope, now: float, waiting: bool = False
+    ) -> bool:
         """A ``reliable`` message over the receiving rate waits (in order)
         and is published when the rate allows, instead of being lost. A peer
-        that reconnects after an outage delivers its backlog in one burst."""
+        that reconnects after an outage delivers its backlog in one burst.
+        Just after start it also waits for a local subscriber (``waiting``)."""
         held = self._held.setdefault(key, deque())
         size = self._held_bytes.get(key, 0)
         if len(held) >= self.hold_limit(tcfg) or size + len(env.data) > HOLD_BYTES_MAX:
@@ -429,9 +464,11 @@ class BridgeCore:
             return False
         held.append((peer, env))
         self._held_bytes[key] = size + len(env.data)
-        _inc(self.topic_stats[env.topic], "in_held_for_rate")
+        _inc(self.topic_stats[env.topic], "in_held_for_subscribers" if waiting else "in_held_for_rate")
         if len(held) == 1:
             wait = self._in_rate[key].next_available(now)
+            if waiting:
+                wait = max(wait, self.SUBSCRIBER_POLL_S)
             self.mesh.call_later(max(wait, 0.001), lambda key=key: self._release(key))
         return False
 
@@ -442,17 +479,26 @@ class BridgeCore:
             return
         now = self._clock()
         rate = self._in_rate[key]
-        while held and rate.allow(now):
-            peer, env = held.popleft()
-            self._held_bytes[key] = max(0, self._held_bytes.get(key, 0) - len(env.data))
+        waiting = False
+        while held:
+            peer, env = held[0]
             tcfg = self._in_cfg.get(env.topic)
+            if tcfg is not None and self._waiting_for_subscribers(
+                self.cfg.local_inbound_name(tcfg, peer), now
+            ):
+                waiting = True
+                break
+            if not rate.allow(now):
+                break
+            held.popleft()
+            self._held_bytes[key] = max(0, self._held_bytes.get(key, 0) - len(env.data))
             if tcfg is not None:
                 try:
                     self._deliver(peer, tcfg, env, now)
                 except Exception:
                     log.exception("publishing a held message failed")
         if held:
-            wait = rate.next_available(now)
+            wait = self.SUBSCRIBER_POLL_S if waiting else rate.next_available(now)
             self.mesh.call_later(max(wait, 0.001), lambda key=key: self._release(key))
         else:
             self._held.pop(key, None)

@@ -82,6 +82,7 @@ class BridgeNode(Node):
             publish=self._bridge_publish,
             validate=self._bridge_validate,
             publish_zero=self._bridge_publish_zero,
+            has_subscribers=self._bridge_has_subscribers,
         )
         self._bridge_pubs: Dict[str, object] = {}
         self._bridge_subs = []
@@ -121,6 +122,10 @@ class BridgeNode(Node):
     # another thread than the executor's.
     def _bridge_publish(self, local: str, topic: TopicConfig, data: bytes) -> None:
         self._bridge_pubs[local].publish(data)
+
+    def _bridge_has_subscribers(self, local: str) -> bool:
+        pub = self._bridge_pubs.get(local)
+        return pub is None or pub.get_subscription_count() > 0
 
     def _bridge_validate(self, topic: TopicConfig, data: bytes) -> bool:
         try:
