@@ -60,8 +60,12 @@ topics:
     priority: high
 
   # Velocity commands from the operator. A command older than the link is
-  # never replayed (latest delivery), and a zero Twist is published when the
-  # operator link drops, so the base stops.
+  # never replayed (latest delivery). A zero Twist is published when no
+  # command has arrived for 500 ms (stale_after_ms), which covers a radio
+  # that goes quiet without closing the stream, and again when the bridge
+  # sees the operator link drop (on_link_loss), which on a silent radio drop
+  # takes about 30 s on Linux. Keep your base controller's own command
+  # timeout as well.
   - topic: /robot1/cmd_vel
     type: geometry_msgs/msg/Twist
     direction: in
@@ -70,3 +74,4 @@ topics:
     max_rate_hz: 20
     max_message_bytes: 256
     on_link_loss: publish_zero
+    stale_after_ms: 500

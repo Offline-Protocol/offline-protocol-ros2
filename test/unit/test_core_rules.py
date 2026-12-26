@@ -17,13 +17,16 @@ class FakeLink:
 
 
 class FakeMesh:
-    def __init__(self, cfg, on_message, on_link):
+    def __init__(self, cfg, on_message, on_link, on_drop=None):
         self.cfg = cfg
         self.on_message = on_message
         self.on_link = on_link
+        self.on_drop = on_drop
         self.sent = []
         self.up = {p.address: True for p in cfg.peers}
         self.stats = {}
+        self.running = True
+        self.later = []
 
     @property
     def links(self):
@@ -36,10 +39,14 @@ class FakeMesh:
         pass
 
     def call_soon(self, fn):
+        if not self.running:
+            return False
         fn()
+        return True
 
     def call_later(self, delay, fn):
-        pass
+        self.later.append((delay, fn))
+        return self.running
 
     def send(self, address, text, *, delivery, priority, ttl_ms):
         if delivery == "latest" and not self.up.get(address):
@@ -69,14 +76,16 @@ CFG = {
 }
 
 
-def make(validate=None):
+def make(validate=None, cfg=None, clock=None):
     published, zeros = [], []
+    kw = {"clock": clock} if clock else {}
     core = BridgeCore(
-        parse_config(CFG),
+        parse_config(cfg or CFG),
         publish=lambda local, t, data: published.append((local, data)),
         validate=validate,
         publish_zero=lambda local, t: zeros.append(local),
         mesh_factory=FakeMesh,
+        **kw,
     )
     core.start()
     return core, published, zeros
@@ -186,3 +195,118 @@ def test_status_shape():
     assert st["bridge"] == "me"
     assert {p["name"] for p in st["peers"]} == {"alpha", "bravo"}
     assert "out_offered" in st["topics"]["/odom"]
+
+
+def test_mesh_level_drops_are_counted_as_inbound():
+    # MeshLink refuses unknown and unencrypted senders before the core sees
+    # them, and reports each through on_drop.
+    core, published, _ = make()
+    core.mesh.on_drop("unknown_peer")
+    core.mesh.on_drop("unencrypted")
+    assert core.stats["in_unknown_peer"] == 1
+    assert core.stats["in_unencrypted"] == 1
+    assert published == []
+
+
+def test_deeply_nested_json_is_counted_as_malformed():
+    core, published, _ = make()
+    core.mesh.on_message(A, '{"opros2":' + "[" * 100000)
+    assert core.stats["in_malformed"] == 1
+    assert published == []
+
+
+def test_wake_is_not_lost_while_the_mesh_loop_is_down():
+    core, _, _ = make()
+    core.mesh.running = False
+    core.on_local("/odom", b"o1")
+    assert core.mesh.sent == []
+    assert core._wake_pending is False
+    core.mesh.running = True
+    core.on_local("/odom", b"o2")
+    assert [x[0] for x in core.mesh.sent] == [B]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def stale_cfg():
+    import copy
+    c = copy.deepcopy(CFG)
+    c["topics"][0]["stale_after_ms"] = 500
+    return c
+
+
+def test_stale_watchdog_publishes_one_zero_per_silence():
+    clock = Clock()
+    core, published, zeros = make(cfg=stale_cfg(), clock=clock)
+    # Scheduled on the mesh thread at start.
+    assert core.mesh.later and core.mesh.later[0][0] <= 0.1
+    twist = "geometry_msgs/msg/Twist"
+    # Nothing has arrived yet: no zero at start-up.
+    clock.t += 10
+    assert core.check_stale(clock.t) == []
+    core.mesh.on_message(A, env("/cmd_vel", 1, type_=twist))
+    clock.t += 0.4
+    assert core.check_stale(clock.t) == []
+    core.mesh.on_message(A, env("/cmd_vel", 2, type_=twist))
+    clock.t += 0.45
+    assert core.check_stale(clock.t) == []
+    clock.t += 0.1
+    assert core.check_stale(clock.t) == ["/alpha/cmd_vel"]
+    assert zeros == ["/alpha/cmd_vel"]
+    # Only once per silence.
+    clock.t += 5
+    assert core.check_stale(clock.t) == []
+    # Armed again by the next message.
+    core.mesh.on_message(A, env("/cmd_vel", 3, type_=twist))
+    clock.t += 0.6
+    assert core.check_stale(clock.t) == ["/alpha/cmd_vel"]
+    assert core.topic_stats["/cmd_vel"]["stale_zero_published"] == 2
+
+
+def test_link_loss_zero_disarms_the_stale_watchdog():
+    clock = Clock()
+    core, _, zeros = make(cfg=stale_cfg(), clock=clock)
+    core.mesh.on_message(A, env("/cmd_vel", 1, type_="geometry_msgs/msg/Twist"))
+    core.mesh.on_link(A, False)
+    assert zeros == ["/alpha/cmd_vel"]
+    clock.t += 5
+    assert core.check_stale(clock.t) == []
+    assert zeros == ["/alpha/cmd_vel"]
+
+
+def test_boot_id_counts_runs_in_the_state_dir(tmp_path):
+    from offline_protocol_ros2.core import next_boot_id
+    from offline_protocol_ros2.envelope import boot_epoch
+
+    a, b = next_boot_id(str(tmp_path)), next_boot_id(str(tmp_path))
+    assert boot_epoch(a) == 1 and boot_epoch(b) == 2
+    # No state directory: random id, which receivers treat as unordered.
+    c = next_boot_id(str(tmp_path / "missing"))
+    assert boot_epoch(c) is None and len(c) == 16
+
+
+def test_reliable_dedup_across_interleaved_sender_runs():
+    clock = Clock()
+    core, published, _ = make(clock=clock)
+    t = "std_msgs/msg/String"
+
+    def m(sender, text):
+        clock.t += 0.1  # stay under the inbound rate limit
+        core.mesh.on_message(sender, text)
+
+    # Run 1 sent seq 1 and 2; run 2 starts; the SDK then redelivers run 1's
+    # messages between run 2's.
+    m(A, env("/events", 1, type_=t, boot="1.aa", data=b"old1"))
+    m(A, env("/events", 1, type_=t, boot="2.bb", data=b"new1"))
+    m(A, env("/events", 1, type_=t, boot="1.aa", data=b"old1"))
+    m(A, env("/events", 2, type_=t, boot="1.aa", data=b"old2"))
+    m(A, env("/events", 2, type_=t, boot="2.bb", data=b"new2"))
+    m(A, env("/events", 2, type_=t, boot="1.aa", data=b"old2"))
+    assert [d for _, d in published] == [b"old1", b"new1", b"old2", b"new2"]
+    assert core.stats["in_duplicate"] == 2

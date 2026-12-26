@@ -78,7 +78,29 @@ def main(argv=None) -> int:
     except (ConfigError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    address = asyncio.run(_address(cfg))
+    try:
+        address = asyncio.run(_address(cfg))
+    except PermissionError as exc:
+        print(
+            f"error: cannot create or open the state directory {cfg.state_dir}: {exc.strerror}.\n"
+            "Create it for the user that runs the bridge, for example:\n"
+            f"  sudo install -d -m 700 -o \"$USER\" {cfg.state_dir}\n"
+            "or run this command as the bridge's service user "
+            "(sudo -u ros -E ros2 run offline_protocol_ros2 identity ...).",
+            file=sys.stderr,
+        )
+        return 2
+    except OSError as exc:
+        print(f"error: cannot use the state directory {cfg.state_dir}: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # the SDK refusing the store (wrong key, held lock)
+        print(
+            f"error: could not open the identity in {cfg.state_dir}: {exc}\n"
+            "If the directory was created with another store key, use that key. "
+            "If a bridge is running with this state directory, stop it first.",
+            file=sys.stderr,
+        )
+        return 2
     if args.json:
         print(json.dumps({"name": cfg.name, "address": address}))
     else:

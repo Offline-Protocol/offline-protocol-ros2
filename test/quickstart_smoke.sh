@@ -16,6 +16,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The launch file starts the bridge from a good configuration...
+set +e
+out=$(timeout -s INT 25 ros2 launch offline_protocol_ros2 bridge.launch.py config_file:="$demo/robot_a.yaml" respawn:=false 2>&1)
+set -e
+echo "$out" | tail -5
+grep -q "bridge robot_a up as off1" <<<"$out"
+# ...and refuses a broken one, or a missing store key, without starting or
+# respawning the node.
+printf 'bridge: {name: x, state_dir: %s/bad, colour: red}\n' "$demo" > "$demo/bad.yaml"
+for case in bad-config no-key; do
+  set +e
+  if [ "$case" = bad-config ]; then
+    out=$(timeout 60 ros2 launch offline_protocol_ros2 bridge.launch.py config_file:="$demo/bad.yaml" 2>&1)
+  else
+    out=$(env -u OPROS2_DEMO_KEY_A timeout 60 ros2 launch offline_protocol_ros2 bridge.launch.py config_file:="$demo/robot_a.yaml" 2>&1)
+  fi
+  code=$?
+  set -e
+  echo "--- launch $case (exit $code) ---"; echo "$out" | tail -3
+  test "$code" -ne 0 && test "$code" -ne 124
+  grep -q "configuration error" <<<"$out"
+  if grep -q "process started" <<<"$out"; then echo "node was started for $case"; exit 1; fi
+done
+
 ROS_DOMAIN_ID=11 ros2 run offline_protocol_ros2 bridge --ros-args -p config_file:="$demo/robot_a.yaml" >"$demo/a.log" 2>&1 &
 pids+=($!)
 ROS_DOMAIN_ID=22 ros2 run offline_protocol_ros2 bridge --ros-args -p config_file:="$demo/robot_b.yaml" >"$demo/b.log" 2>&1 &

@@ -69,6 +69,9 @@ class TopicConfig:
     priority: str = "medium"
     validate: bool = True
     on_link_loss: str = "none"
+    #: Inbound: publish one zero message when nothing has arrived from a peer
+    #: on this topic for this long (0 = off). Independent of link state.
+    stale_after_ms: int = 0
     #: None means the role-based defaults in :func:`effective_qos`.
     qos: Optional[QosConfig] = None
 
@@ -217,7 +220,7 @@ def _parse_topic(raw: Any, path: str) -> TopicConfig:
     keys = (
         "topic", "type", "direction", "peers", "remap", "delivery", "max_rate_hz",
         "max_message_bytes", "ttl_ms", "queue_depth", "priority", "validate",
-        "on_link_loss", "qos",
+        "on_link_loss", "stale_after_ms", "qos",
     )
     raw = _take(raw, path, keys)
     topic = _str(raw.get("topic"), f"{path}.topic")
@@ -259,6 +262,18 @@ def _parse_topic(raw: Any, path: str) -> TopicConfig:
             t.on_link_loss == "none" or t.receives,
             f"{path}.on_link_loss",
             "only applies to topics with direction in or both",
+        )
+    if "stale_after_ms" in raw:
+        t.stale_after_ms = _int(raw["stale_after_ms"], f"{path}.stale_after_ms", 0, 3_600_000)
+        _expect(
+            t.stale_after_ms == 0 or t.receives,
+            f"{path}.stale_after_ms",
+            "only applies to topics with direction in or both",
+        )
+        _expect(
+            t.stale_after_ms == 0 or t.stale_after_ms >= 50,
+            f"{path}.stale_after_ms",
+            "must be 0 (off) or at least 50",
         )
     if "qos" in raw:
         t.qos = _parse_qos(raw["qos"], f"{path}.qos")

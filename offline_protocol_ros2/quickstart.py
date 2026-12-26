@@ -27,7 +27,8 @@ ROBOT_A_TOPICS = [
     {"topic": "/pose", "type": "geometry_msgs/msg/PoseStamped", "direction": "out",
      "delivery": "latest", "max_rate_hz": 5, "max_message_bytes": 512},
     {"topic": "/cmd_vel", "type": "geometry_msgs/msg/Twist", "direction": "in",
-     "max_rate_hz": 20, "max_message_bytes": 256, "on_link_loss": "publish_zero"},
+     "max_rate_hz": 20, "max_message_bytes": 256, "on_link_loss": "publish_zero",
+     "stale_after_ms": 1000},
 ]
 ROBOT_B_TOPICS = [
     {"topic": "/chatter", "type": "std_msgs/msg/String", "direction": "in",

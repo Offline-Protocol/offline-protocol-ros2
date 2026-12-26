@@ -7,8 +7,9 @@ object with its serialized (CDR) bytes in base64::
      "t": "/cmd_vel", "y": "geometry_msgs/msg/Twist",
      "ts": 1766760000000000000, "d": "AAEAAAAA..."}
 
-``o`` is the sending bridge's name, ``b`` a random id chosen each time that
-bridge starts, ``s`` a per-topic sequence number that restarts with ``b``,
+``o`` is the sending bridge's name, ``b`` the id of this run of that bridge
+(``<run counter>.<random hex>``, see :func:`boot_epoch`), ``s`` a per-topic
+sequence number that restarts with ``b``,
 ``t`` the topic name on the wire, ``y`` the ROS type, ``ts`` the sender's
 wall clock in nanoseconds (diagnostics only), ``d`` the payload.
 
@@ -61,6 +62,20 @@ def encoded_size(payload_len: int, header_len: int = 200) -> int:
     return 4 * ((payload_len + 2) // 3) + header_len
 
 
+def boot_epoch(boot: str):
+    """The run counter in a boot id, or None.
+
+    From 0.1.1 a bridge's boot id is ``<n>.<random hex>`` where ``n`` counts
+    the bridge's starts and is kept in its state directory, so a receiver can
+    tell which of two runs is newer. 0.1.0 used random hex only, and a bridge
+    that cannot write its counter falls back to that: such ids return None.
+    """
+    head, sep, tail = boot.partition(".")
+    if not sep or not tail or not (head.isascii() and head.isdigit()) or len(head) > 18:
+        return None
+    return int(head)
+
+
 def is_envelope(text: str) -> bool:
     """A cheap check before parsing: the adapter's envelopes start this way."""
     return text.startswith('{"' + MARKER + '":')
@@ -71,8 +86,10 @@ def decode(text: str) -> Envelope:
         raise EnvelopeError("not an adapter envelope")
     try:
         obj = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise EnvelopeError(f"bad JSON: {exc}") from None
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError; RecursionError is what a deeply
+        # nested document (for example 100000 "[") raises.
+        raise EnvelopeError(f"bad JSON: {type(exc).__name__}") from None
     if not isinstance(obj, dict):
         raise EnvelopeError("not an object")
     version = obj.get(MARKER)

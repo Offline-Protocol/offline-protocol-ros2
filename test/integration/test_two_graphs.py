@@ -190,7 +190,7 @@ A_TOPICS = [
     {"topic": "/typed", "type": "std_msgs/msg/String", "direction": "out",
      "delivery": "reliable", "max_rate_hz": 100},
     {"topic": "/cmd_vel", "type": "geometry_msgs/msg/Twist", "direction": "in",
-     "max_rate_hz": 50, "on_link_loss": "publish_zero"},
+     "max_rate_hz": 50, "on_link_loss": "publish_zero", "stale_after_ms": 1000},
     {"topic": "/both", "type": "std_msgs/msg/String", "direction": "both",
      "delivery": "reliable", "max_rate_hz": 100, "remap": "/both"},
 ]
@@ -291,6 +291,14 @@ class Bridges:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(10)
+
+    def pause(self, which: str) -> None:
+        """SIGSTOP: the process stops sending, but its TCP stream stays open
+        and the kernel keeps acknowledging, like a radio that goes quiet."""
+        os.killpg(self.procs[which].pid, signal.SIGSTOP)
+
+    def resume(self, which: str) -> None:
+        os.killpg(self.procs[which].pid, signal.SIGCONT)
 
     def alive(self) -> bool:
         """Fails at once if a bridge process has exited."""
@@ -560,6 +568,52 @@ def test_latency_through_two_bridges_on_loopback(world):
     assert p50 < 500
 
 
+def test_silent_operator_gets_a_zero_from_the_staleness_watchdog(world):
+    """The operator's bridge stops sending while its stream stays open (the
+    case where link-loss detection takes about 30 s). Robot A's /cmd_vel has
+    stale_after_ms: 1000, so A publishes a zero Twist about a second after
+    the last command, with the link still reported up."""
+    bridges, ga, gb = world
+    gb.publisher("/cmd_vel", Twist)
+    gb.wait_for_subscriber("/cmd_vel")
+    t = Twist()
+    t.linear.x = 0.3
+    stop = threading.Event()
+
+    def pump():
+        while not stop.is_set():
+            gb.publish("/cmd_vel", t)
+            time.sleep(0.05)
+
+    th = threading.Thread(target=pump, daemon=True)
+    th.start()
+    try:
+        until(lambda: any(m.linear.x == 0.3 for m in ga.got("/cmd_vel")), 15, "cmd_vel 0.3 on A")
+        time.sleep(0.5)
+        stale_before = ga.topic("/cmd_vel").get("stale_zero_published", 0)
+        n_before = len(ga.got("/cmd_vel"))
+        bridges.pause("b")
+        t0 = time.monotonic()
+        until(lambda: any(m.linear.x == 0.0 for m in ga.got("/cmd_vel")[n_before:]), 10,
+              "a zero Twist after the operator went quiet", bridges.dump)
+        waited = time.monotonic() - t0
+        print(f"\nSTALE zero Twist {waited * 1000:.0f} ms after the operator bridge went quiet "
+              "(stale_after_ms 1000)")
+        assert waited < 4.0, waited
+        until(lambda: ga.topic("/cmd_vel").get("stale_zero_published", 0) > stale_before, 5,
+              "stale counter")
+        assert ga.link_up(), "the link is still up: the watchdog stopped the robot, not link loss"
+        assert ga.topic("/cmd_vel").get("link_loss_zero_published", 0) == 0
+    finally:
+        bridges.resume("b")
+        stop.set()
+        th.join(5)
+    until(lambda: bridges.alive() and ga.link_up() and gb.link_up(), LINK_TIMEOUT,
+          "link after the operator bridge resumed", bridges.dump)
+    # Let any command flushed on resume, and its own stale zero, pass.
+    time.sleep(2.5)
+
+
 def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
     bridges, ga, gb = world
     zero_before = len([m for m in ga.got("/cmd_vel") if m.linear.x == 0.0 and m.angular.z == 0.0])
@@ -571,7 +625,8 @@ def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
         > zero_before,
         15, "a zero Twist on link loss",
     )
-    assert ga.topic("/cmd_vel").get("link_loss_zero_published", 0) >= 1
+    until(lambda: ga.topic("/cmd_vel").get("link_loss_zero_published", 0) >= 1, 5,
+          "link-loss counter")
 
     # Latest values while the link is down are dropped at once, not queued.
     drops_before = ga.status["mesh"]["no_link_drops"]

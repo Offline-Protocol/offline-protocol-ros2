@@ -102,8 +102,14 @@ def read_store_key(cfg: BridgeConfig) -> None:
 class MeshLink:
     """One SDK engine on a background event loop.
 
-    ``on_message(sender_address, text)`` and ``on_link(address, up)`` are
-    called on the mesh thread.
+    ``on_message(sender_address, text)``, ``on_link(address, up)`` and
+    ``on_drop(reason)`` are called on the mesh thread. ``on_drop`` reports a
+    message the mesh layer refused before the bridge's rules saw it:
+    ``"unknown_peer"`` (the sender is not in ``peers``) or ``"unencrypted"``.
+
+    If the event loop ends after a successful start without :meth:`stop`
+    being called, :attr:`failed` becomes true; the bridge node checks it and
+    exits so that launch respawn or systemd can restart it.
     """
 
     def __init__(
@@ -112,11 +118,13 @@ class MeshLink:
         *,
         on_message: Callable[[str, str], None],
         on_link: Optional[Callable[[str, bool], None]] = None,
+        on_drop: Optional[Callable[[str], None]] = None,
         pending_ttl_ms: Optional[int] = None,
     ) -> None:
         self.cfg = cfg
         self._on_message = on_message
         self._on_link = on_link
+        self._on_drop = on_drop
         if pending_ttl_ms is None:
             pending_ttl_ms = engine_pending_ttl_ms(cfg)
         self._pending_ttl_ms = pending_ttl_ms
@@ -126,6 +134,10 @@ class MeshLink:
         self._ready = threading.Event()
         self._start_error: Optional[BaseException] = None
         self._stop_requested: Optional[asyncio.Event] = None
+        self._main_task: Optional[asyncio.Task] = None
+        self._stopping = False
+        #: The exception that ended the event loop after start-up, if any.
+        self.failure: Optional[BaseException] = None
         self.address: Optional[str] = None
         self.links: Dict[str, LinkState] = {p.address: LinkState(p.address) for p in cfg.peers}
         self.stats: Dict[str, int] = {
@@ -134,6 +146,8 @@ class MeshLink:
             "no_link_drops": 0,
             "received": 0,
             "events_failed": 0,
+            "unknown_sender": 0,
+            "unencrypted_dropped": 0,
         }
 
     # -- lifecycle ----------------------------------------------------------
@@ -149,7 +163,20 @@ class MeshLink:
         assert self.address is not None
         return self.address
 
+    @property
+    def failed(self) -> bool:
+        """True when the engine started and then stopped without stop()."""
+        thread = self._thread
+        return (
+            self._ready.is_set()
+            and self._start_error is None
+            and not self._stopping
+            and thread is not None
+            and not thread.is_alive()
+        )
+
     def stop(self, timeout: float = 20.0) -> None:
+        self._stopping = True
         loop = self._loop
         if loop is None or self._stop_requested is None:
             return
@@ -163,13 +190,17 @@ class MeshLink:
         self._loop = loop
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(self._main())
+            self._main_task = loop.create_task(self._main())
+            loop.run_until_complete(self._main_task)
+            if self._ready.is_set() and not self._stopping:
+                raise RuntimeError("the Offline Protocol engine stopped unexpectedly")
         except BaseException as exc:  # reported to start() if it was waiting
             if not self._ready.is_set():
                 self._start_error = exc
                 self._ready.set()
-            else:
-                log.exception("mesh loop ended with an error")
+            elif not self._stopping:
+                self.failure = exc
+                log.error("the Offline Protocol engine stopped: %r", exc)
         finally:
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
@@ -222,8 +253,10 @@ class MeshLink:
             self.address = pm.local_address
             self._ready.set()
             watcher = asyncio.ensure_future(self._watch_links())
-            await self._stop_requested.wait()
-            watcher.cancel()
+            try:
+                await self._stop_requested.wait()
+            finally:
+                watcher.cancel()
         finally:
             try:
                 await pm.close()
@@ -287,12 +320,12 @@ class MeshLink:
                 return
             if self.cfg.peer_by_address(sender) is None:
                 # Not a configured peer: never handed to ROS.
-                self.stats.setdefault("unknown_sender", 0)
                 self.stats["unknown_sender"] += 1
+                self._dropped("unknown_peer")
                 return
             if event.get("encrypted") is False:
-                self.stats.setdefault("unencrypted_dropped", 0)
                 self.stats["unencrypted_dropped"] += 1
+                self._dropped("unencrypted")
                 return
             self.stats["received"] += 1
             try:
@@ -302,17 +335,35 @@ class MeshLink:
         elif etype == "message_failed":
             self.stats["events_failed"] += 1
 
+    def _dropped(self, reason: str) -> None:
+        if self._on_drop is not None:
+            try:
+                self._on_drop(reason)
+            except Exception:
+                log.exception("drop callback failed")
+
     # -- sending ------------------------------------------------------------
 
-    def call_soon(self, fn: Callable[[], None]) -> None:
+    def call_soon(self, fn: Callable[[], None]) -> bool:
+        """Runs ``fn`` on the mesh thread. False if the loop is not running."""
         loop = self._loop
-        if loop is not None and loop.is_running():
+        if loop is None or not loop.is_running():
+            return False
+        try:
             loop.call_soon_threadsafe(fn)
+        except RuntimeError:  # closed between the check and the call
+            return False
+        return True
 
-    def call_later(self, delay: float, fn: Callable[[], None]) -> None:
+    def call_later(self, delay: float, fn: Callable[[], None]) -> bool:
         loop = self._loop
-        if loop is not None and loop.is_running():
+        if loop is None or not loop.is_running():
+            return False
+        try:
             loop.call_soon_threadsafe(loop.call_later, delay, fn)
+        except RuntimeError:
+            return False
+        return True
 
     def send(
         self,

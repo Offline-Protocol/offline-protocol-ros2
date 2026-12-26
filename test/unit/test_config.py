@@ -91,6 +91,9 @@ def test_remap_wins():
         (lambda d: d.update(transport={"relay_url": "http://x"}), "ws://"),
         (lambda d: d["topics"][2].update(qos={"reliability": "sometimes"}), "reliability"),
         (lambda d: d["topics"][1].update(validate="yes"), "true or false"),
+        (lambda d: d["topics"][1].update(stale_after_ms=500), "stale_after_ms"),
+        (lambda d: d["topics"][0].update(stale_after_ms=10), "at least 50"),
+        (lambda d: d["topics"][0].update(stale_after_ms=-1), "stale_after_ms"),
         (lambda d: d["topics"].append({"topic": "/robot2/map_updates", "type": "std_msgs/msg/Int32",
                                        "direction": "out"}), "would carry"),
     ],
@@ -131,3 +134,9 @@ def test_engine_pending_ttl_covers_longest_topic():
     assert engine_pending_ttl_ms(cfg()) == 60_000
     c = cfg(lambda d: d["topics"][2].update(ttl_ms=600_000))
     assert engine_pending_ttl_ms(c) == 600_000
+
+
+def test_stale_after_ms():
+    c = cfg(lambda d: d["topics"][0].update(stale_after_ms=500))
+    assert c.topics[0].stale_after_ms == 500
+    assert cfg().topics[0].stale_after_ms == 0
