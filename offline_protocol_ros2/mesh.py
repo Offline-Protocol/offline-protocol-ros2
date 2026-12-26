@@ -80,6 +80,14 @@ def protocol_config(cfg: BridgeConfig, pending_ttl_ms: int = 60_000):
     )
 
 
+def engine_pending_ttl_ms(cfg: BridgeConfig) -> int:
+    """How long the SDK keeps an undelivered message: long enough for the
+    longest ``ttl_ms`` of any reliable topic, and at least 60 s. Each message
+    also carries its own topic's expiry."""
+    ttls = [t.ttl_ms for t in cfg.topics if t.sends and t.delivery == "reliable"]
+    return max([60_000] + ttls)
+
+
 def read_store_key(cfg: BridgeConfig) -> None:
     """Fails early with a clear message when the store key is missing."""
     value = os.environ.get(cfg.store_key_env)
@@ -104,11 +112,13 @@ class MeshLink:
         *,
         on_message: Callable[[str, str], None],
         on_link: Optional[Callable[[str, bool], None]] = None,
-        pending_ttl_ms: int = 60_000,
+        pending_ttl_ms: Optional[int] = None,
     ) -> None:
         self.cfg = cfg
         self._on_message = on_message
         self._on_link = on_link
+        if pending_ttl_ms is None:
+            pending_ttl_ms = engine_pending_ttl_ms(cfg)
         self._pending_ttl_ms = pending_ttl_ms
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None

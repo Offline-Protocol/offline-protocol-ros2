@@ -32,7 +32,7 @@ pytest.importorskip("offline_protocol_sdk")
 import yaml  # noqa: E402
 from geometry_msgs.msg import PoseStamped, Twist  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
-from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from sensor_msgs.msg import LaserScan  # noqa: E402
 from std_msgs.msg import Int32, String  # noqa: E402
 
@@ -105,10 +105,13 @@ class Graph:
         except ValueError:
             pass
 
-    def listen(self, topic: str, cls, cb=None, best_effort: bool = False) -> None:
+    def listen(self, topic: str, cls, cb=None, best_effort: bool = False,
+               transient_local: bool = False) -> None:
         qos = QoSProfile(depth=100)
         if best_effort:
             qos.reliability = ReliabilityPolicy.BEST_EFFORT
+        if transient_local:
+            qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
 
         def record(msg, topic=topic):
             with self.lock:
@@ -184,8 +187,11 @@ A_TOPICS = [
 ]
 
 B_TOPICS = [
+    # transient_local so messages published by a freshly restarted bridge
+    # reach subscribers that match its new publisher a moment later.
     {"topic": "/chatter", "type": "std_msgs/msg/String", "direction": "in",
-     "delivery": "reliable", "max_rate_hz": 100},
+     "delivery": "reliable", "max_rate_hz": 100,
+     "qos": {"reliability": "reliable", "durability": "transient_local", "depth": 50}},
     {"topic": "/pose", "type": "geometry_msgs/msg/PoseStamped", "direction": "in",
      "max_rate_hz": 100},
     {"topic": "/scan", "type": "sensor_msgs/msg/LaserScan", "direction": "in",
@@ -318,7 +324,7 @@ def world():
         until(lambda: bridges.alive() and ga.link_up() and gb.link_up(), LINK_TIMEOUT,
               "bridges linked over Offline Protocol", bridges.dump)
         # Listeners on B (and A) for everything the tests check.
-        gb.listen("/robot_a/chatter", String)
+        gb.listen("/robot_a/chatter", String, transient_local=True)
         gb.listen("/robot_a/pose", PoseStamped)
         gb.listen("/robot_a/scan", LaserScan)
         gb.listen("/robot_a/big", String)
@@ -555,8 +561,15 @@ def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
         ga.publish("/chatter", String(data=f"while you were away {i}"))
         time.sleep(0.1)
     time.sleep(1.0)
+    old_boot = gb.status.get("boot")
     bridges.start("b")
-    until(lambda: ga.link_up() and gb.link_up(), LINK_TIMEOUT, "link back up", bridges.dump)
+    until(lambda: bridges.alive() and gb.status.get("boot") not in (None, old_boot)
+          and ga.link_up() and gb.link_up(), LINK_TIMEOUT, "link back up", bridges.dump)
+    # The restarted bridge received and published them...
+    until(lambda: gb.topic("/chatter").get("published", 0) >= 3, 60,
+          "queued reliable messages published by the restarted bridge",
+          lambda: json.dumps([ga.status, gb.status], indent=1) + bridges.dump())
+    # ...and they reached a subscriber in graph B.
     until(
         lambda: [m.data for m in gb.got("/robot_a/chatter")][-3:]
         == [f"while you were away {i}" for i in range(3)],

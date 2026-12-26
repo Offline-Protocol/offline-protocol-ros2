@@ -38,6 +38,9 @@ jobs:
         run: python -m pytest -v test/unit
       - name: Two bridge cores over a real SDK link (no ROS)
         run: python -m pytest -v test/sdk
+      - name: Example compose file parses
+        if: matrix.python == '3.12'
+        run: OFFLINE_PROTOCOL_STORE_KEY=00 docker compose -f docker/compose.example.yaml config -q
 
   ros:
     name: ROS 2 ${{ matrix.distro }} ${{ matrix.arch }}
