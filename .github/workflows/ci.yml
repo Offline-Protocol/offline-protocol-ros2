@@ -103,6 +103,45 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
 
+  netem:
+    name: Impairment ROS 2 ${{ matrix.distro }} (netns, tc netem)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the netem queueing discipline
+        run: sudo modprobe sch_netem && lsmod | grep -q sch_netem
+      - name: Build the image
+        run: |
+          docker build -f docker/Dockerfile \
+            --build-arg ROS_DISTRO=${{ matrix.distro }} \
+            --build-arg SDK_VERSION=${SDK_VERSION} \
+            -t opros2:${{ matrix.distro }} .
+      - name: Graphs in network namespaces, bridged under loss, delay, reordering, duplication, outages, restarts and clock skew
+        run: |
+          mkdir -p artifacts
+          docker run --rm --privileged \
+            -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs -e OPROS2_NETEM=1 \
+            opros2:${{ matrix.distro }} bash -ec "
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 faketime >/dev/null
+              cd /ws/src/offline_protocol_ros2
+              python3 -m pytest -v -s -p no:cacheprovider -rA test/netem 2>&1 | tee /artifacts/netem.log
+              exit \${PIPESTATUS[0]}
+            "
+      - name: Measured numbers
+        if: always()
+        run: grep -h '^NETEM ' artifacts/netem.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: netem-${{ matrix.distro }}
+          path: artifacts/
+          if-no-files-found: warn
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
