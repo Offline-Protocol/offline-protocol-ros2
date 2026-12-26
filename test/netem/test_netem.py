@@ -12,7 +12,8 @@ import json
 import time
 
 import pytest
-from harness import RssWatch, enabled, inversions, no_duplicates, pair, until
+
+from harness import RssWatch, enabled, inversions, no_duplicates, pair, until, wait_keys
 
 why = enabled()
 if why:
@@ -124,12 +125,11 @@ def test_packet_loss(loss):
         for m in net.machines:
             m.netem(None)
         recovered = net.wait_linked(180)
-        until(lambda: want <= set(op.probe.keys("/robot/events")), 180,
-              f"all 200 reliable events after {loss}% loss ended", net.dump)
+        wait_keys(op.probe, "/robot/events", want, 180, f"all 200 reliable events after {loss}% loss ended", net)
         fresh = robot.probe.pub("/events", STR, count=20, rate_hz=10, tag="R")
         robot.probe.wait_job(fresh)
-        until(lambda: {f"R:{i}" for i in range(20)} <= set(op.probe.keys("/robot/events")), 60,
-              "fresh reliable events after recovery", net.dump)
+        wait_keys(op.probe, "/robot/events", {f"R:{i}" for i in range(20)}, 60,
+                  "fresh reliable events after recovery", net)
         samples = watch.stop()
         keys = op.probe.keys("/robot/events")
         poses = op.probe.keys("/robot/pose")
@@ -160,7 +160,7 @@ def test_delay_jitter_reordering_and_duplication():
         op.probe.pub("/cmd_vel", TWIST, count=200, rate_hz=10, start=1)
         job = robot.probe.wait_job(ev)
         want = {f"D:{i}" for i in range(200)}
-        until(lambda: want <= set(op.probe.keys("/robot/events")), 120, "200 events under delay", net.dump)
+        wait_keys(op.probe, "/robot/events", want, 120, "200 events under delay", net)
         got = op.probe.got("/robot/events")
         lat = latencies(job["times"], got["keys"], got["times"], "D")
         for m in net.machines:
@@ -222,8 +222,8 @@ def test_thirty_second_outage_and_recovery(how):
               "cmd_vel flowing again after the outage", net.dump)
         n_pose = len(op.probe.keys("/robot/pose"))
         until(lambda: len(op.probe.keys("/robot/pose")) > n_pose, 30, "poses flowing again", net.dump)
-        until(lambda: {f"O:{i}" for i in range(120)} <= set(op.probe.keys("/robot/events")), 120,
-              "every event sent before, during and after the outage", net.dump)
+        wait_keys(op.probe, "/robot/events", {f"O:{i}" for i in range(120)}, 120,
+                  "every event sent before, during and after the outage", net)
         watch.stop()
         keys = op.probe.keys("/robot/events")
         assert no_duplicates(keys) == []
@@ -270,8 +270,8 @@ def test_kill_and_restart_each_side_mid_traffic():
         time.sleep(1)
         op.start_bridge()
         relink_op = net.wait_linked(120)
-        until(lambda: {f"K2:{i}" for i in range(50)} <= set(op.probe.keys("/robot/events")), 120,
-              "every event sent while the operator's bridge was dead", net.dump)
+        wait_keys(op.probe, "/robot/events", {f"K2:{i}" for i in range(50)}, 120,
+                  "every event sent while the operator's bridge was dead", net)
         n_cmd = len(robot.probe.keys("/cmd_vel"))
         until(lambda: [k for k in robot.probe.keys("/cmd_vel")[n_cmd:] if k != "ZERO"], 30,
               "cmd_vel from the restarted operator bridge", net.dump)
@@ -393,12 +393,20 @@ def test_clock_skew_and_a_clock_that_goes_backwards():
 
         round_trip("skew60")
         op.set_clock_offset(-3600)
-        until(lambda: abs(op.status().get("time", 0) - time.time() + 3600) < 5, 20,
-              "the operator's bridge clock an hour back")
+        # The status topic keeps coming (the bridge's timers run on the
+        # steady clock) and shows the operator's clock an hour back.
+        try:
+            until(lambda: abs(op.status().get("time", 0) - time.time() + 3600) < 5, 20,
+                  "the operator's bridge status, with its clock an hour back")
+            results["status_after_jump"] = True
+        except AssertionError:
+            results["status_after_jump"] = False
         round_trip("back1h")
         report("clock", **results)
+        assert results["status_after_jump"], "the status topic stopped after the clock went back"
         assert all(m.alive() for m in net.machines), net.dump()
-        for label, r in results.items():
+        for label in ("skew60", "back1h"):
+            r = results[label]
             assert r["log_no_ttl"] == 20, (label, r)
             assert r["pose_latest"] >= 10, (label, r)
             assert r["events_ttl5s"] == 20, (label, r)

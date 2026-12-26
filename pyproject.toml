@@ -13,4 +13,4 @@ testpaths = ["test"]
 
 [tool.ruff.lint.isort]
 known-third-party = ["launch", "launch_ros", "rclpy", "rosidl_runtime_py", "std_msgs", "geometry_msgs", "sensor_msgs"]
-known-first-party = ["offline_protocol_ros2"]
+known-first-party = ["offline_protocol_ros2", "harness"]

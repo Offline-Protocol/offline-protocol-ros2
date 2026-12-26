@@ -10,23 +10,38 @@ message. Tests drive two cores over a real SDK link with fake callbacks.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import secrets
 import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
-from .config import BridgeConfig, PeerConfig, TopicConfig
+from .config import RESERVED_PREFIX, BridgeConfig, PeerConfig, TopicConfig, effective_qos
 from .envelope import Envelope, EnvelopeError, decode, is_envelope
 from .mesh import MeshLink
-from .policy import EchoFilter, InboundOrder, InboundRate, OutboundTopic
+from .policy import ClockOffset, EchoFilter, InboundOrder, InboundRate, OutboundTopic
 
 log = logging.getLogger("offline_protocol_ros2.core")
 
 PublishFn = Callable[[str, TopicConfig, bytes], None]
 ValidateFn = Callable[[TopicConfig, bytes], bool]
 ZeroFn = Callable[[str, TopicConfig], None]
+
+
+#: The clock beacon: an envelope on this reserved topic, sent ephemerally to
+#: each linked peer when the link comes up and every BEACON_PERIOD_S. It
+#: carries only the sender's wall clock (``ts``). Bridges before 0.1.2 drop
+#: it as an unlisted topic.
+CLOCK_TOPIC = RESERVED_PREFIX + "/clock"
+CLOCK_TYPE = "offline_protocol_ros2/clock"
+BEACON_PERIOD_S = 10.0
+#: Most bytes of over-rate reliable messages held for one (peer, topic).
+HOLD_BYTES_MAX = 16 * 1024 * 1024
+#: A peer clock this far from ours is reported in the log.
+CLOCK_WARN_MS = 2000.0
 
 
 def _inc(stats: Dict[str, int], key: str, n: int = 1) -> None:
@@ -71,6 +86,7 @@ class BridgeCore:
         validate: Optional[ValidateFn] = None,
         publish_zero: Optional[ZeroFn] = None,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
         mesh_factory: Callable[..., MeshLink] = MeshLink,
     ) -> None:
         self.cfg = cfg
@@ -78,6 +94,7 @@ class BridgeCore:
         self._validate = validate
         self._publish_zero = publish_zero
         self._clock = clock
+        self._wall = wall
         # Replaced by a counted id in start(), once the state directory exists.
         self.boot = secrets.token_hex(8)
         self.echo = EchoFilter()
@@ -88,6 +105,8 @@ class BridgeCore:
         self._in_cfg: Dict[str, TopicConfig] = {}
         self._order: Dict[Tuple[str, str], InboundOrder] = {}
         self._in_rate: Dict[Tuple[str, str], InboundRate] = {}
+        self._held: Dict[Tuple[str, str], Deque[Tuple[PeerConfig, Envelope]]] = {}
+        self._held_bytes: Dict[Tuple[str, str], int] = {}
         self.topic_stats: Dict[str, Dict[str, int]] = {}
         self.stats: Dict[str, int] = {}
         now = clock()
@@ -116,9 +135,23 @@ class BridgeCore:
         self._stale_period: Optional[float] = (
             min(0.25, max(0.02, min(stale) / 1000.0 / 5.0)) if stale else None
         )
+        # Transient-local outbound topics keep the envelopes they last sent
+        # (the QoS depth) and send them again to a peer whose link comes
+        # up, so a latched value reaches a peer that restarted or was not
+        # linked when it was published.
+        self._retained: Dict[str, Deque[str]] = {}
+        for t in cfg.topics:
+            if t.sends:
+                q = effective_qos(t, "sub")
+                if q.durability == "transient_local":
+                    self._retained[t.topic] = deque(maxlen=max(1, q.depth))
+        self._clocks: Dict[str, ClockOffset] = {}
+        self._clock_warned: Dict[str, Tuple[float, float]] = {}
+        self._expiry_warned: Dict[str, float] = {}
         self.mesh = mesh_factory(
             cfg, on_message=self._on_mesh_message, on_link=self._on_link, on_drop=self._on_mesh_drop
         )
+        self.mesh.on_failed = self._on_mesh_failed
         self.address: Optional[str] = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -128,6 +161,7 @@ class BridgeCore:
         self.boot = next_boot_id(self.cfg.state_dir)
         if self._stale_period is not None:
             self.mesh.call_later(self._stale_period, self._stale_tick)
+        self.mesh.call_later(BEACON_PERIOD_S, self._beacon_tick)
         return self.address
 
     def stop(self) -> None:
@@ -183,15 +217,12 @@ class BridgeCore:
                         data=data,
                     )
                     text = env.encode()
+                    retained = self._retained.get(topic)
+                    if retained is not None:
+                        retained.append(text)
                     sent_any = False
                     for peer in peers:
-                        ok = self.mesh.send(
-                            peer.address,
-                            text,
-                            delivery=tcfg.delivery,
-                            priority=tcfg.priority,
-                            ttl_ms=tcfg.ttl_ms,
-                        )
+                        ok = self._send(peer, tcfg, text)
                         if ok:
                             sent_any = True
                             _inc(self.topic_stats[topic], "sent")
@@ -208,6 +239,106 @@ class BridgeCore:
                     return
                 self._timer_at = due
             self.mesh.call_later(max(next_wait, 0.001), self._flush)
+
+    def _send(self, peer: PeerConfig, tcfg: TopicConfig, text: str) -> bool:
+        ttl = tcfg.ttl_ms
+        if tcfg.delivery == "reliable" and ttl > 0:
+            # The receiving SDK drops a message whose expiry has passed by
+            # its own clock. When the peer's clock is ahead of ours, move the
+            # expiry by that much, so the message lives ttl_ms by the
+            # receiver's clock as well as ours.
+            ahead = self.peer_clock_ahead_ms(peer.address)
+            if ahead > 0:
+                ttl += int(ahead)
+                _inc(self.topic_stats[tcfg.topic], "ttl_moved_for_peer_clock")
+        return self.mesh.send(
+            peer.address,
+            text,
+            delivery=tcfg.delivery,
+            priority=tcfg.priority,
+            ttl_ms=ttl,
+            topic=tcfg.topic,
+        )
+
+    # -- peer clocks ----------------------------------------------------------
+
+    def peer_clock_ahead_ms(self, address: str) -> float:
+        est = self._clocks.get(address)
+        value = est.peer_minus_local_ms() if est is not None else None
+        return max(0.0, value) if value is not None else 0.0
+
+    def peer_clock_offset_ms(self, address: str) -> Optional[float]:
+        est = self._clocks.get(address)
+        return est.peer_minus_local_ms() if est is not None else None
+
+    def _note_clock(self, peer: PeerConfig, env: Envelope) -> None:
+        if env.stamp_ns <= 0:
+            return
+        sample = self._wall() * 1000.0 - env.stamp_ns / 1e6
+        if abs(sample) > 10 * 365 * 86400 * 1000.0:
+            return
+        now = self._clock()
+        est = self._clocks.get(peer.address)
+        if est is None:
+            est = self._clocks[peer.address] = ClockOffset()
+        est.add(now, sample)
+        offset = est.peer_minus_local_ms()
+        if offset is None or abs(offset) < CLOCK_WARN_MS:
+            return
+        last = self._clock_warned.get(peer.address)
+        if last is not None and (now - last[0] < 60.0 or abs(offset - last[1]) < CLOCK_WARN_MS):
+            return
+        self._clock_warned[peer.address] = (now, offset)
+        log.warning(
+            "the clock of peer %s is %.1f s %s ours. reliable topics with ttl_ms are "
+            "adjusted for it; sync the clocks (for example chrony between the machines) "
+            "to keep expiry exact",
+            peer.name,
+            abs(offset) / 1000.0,
+            "ahead of" if offset > 0 else "behind",
+        )
+
+    def _beacon(self, peer: PeerConfig) -> None:
+        env = Envelope(
+            origin=self.cfg.name,
+            boot=self.boot,
+            seq=0,
+            topic=CLOCK_TOPIC,
+            type=CLOCK_TYPE,
+            stamp_ns=int(self._wall() * 1e9),
+            data=b"",
+        )
+        if self.mesh.send(peer.address, env.encode(), delivery="latest", priority="low", ttl_ms=0):
+            _inc(self.stats, "clock_beacons_sent")
+
+    def _beacon_tick(self) -> None:
+        try:
+            for peer in self.cfg.peers:
+                link = self.mesh.links.get(peer.address)
+                if link is not None and link.up:
+                    self._beacon(peer)
+        except Exception:
+            log.exception("clock beacon failed")
+        self.mesh.call_later(BEACON_PERIOD_S, self._beacon_tick)
+
+    def _on_mesh_failed(self, topic: Optional[str], address: str, expired: bool) -> None:
+        if topic in self.topic_stats:
+            _inc(self.topic_stats[topic], "expired_undelivered" if expired else "failed_undelivered")
+        link = self.mesh.links.get(address)
+        if not expired or link is None or not link.up:
+            return
+        now = self._clock()
+        if now - self._expiry_warned.get(address, -1e9) < 60.0:
+            return
+        self._expiry_warned[address] = now
+        peer = self.cfg.peer_by_address(address)
+        log.warning(
+            "reliable messages on %s to %s expired although the link is up: the link is slower "
+            "than ttl_ms allows, or the peer's clock is far ahead of ours (see clock_offset_ms "
+            "in the status topic)",
+            topic,
+            peer.name if peer else address,
+        )
 
     # -- inbound: mesh -> local ROS -----------------------------------------
 
@@ -231,6 +362,10 @@ class BridgeCore:
             env = decode(text)
         except EnvelopeError:
             self._drop(None, "malformed")
+            return
+        self._note_clock(peer, env)
+        if env.topic == CLOCK_TOPIC:
+            _inc(self.stats, "clock_beacons_received")
             return
         self.handle_envelope(peer, env)
 
@@ -268,9 +403,65 @@ class BridgeCore:
         rate = self._in_rate.get(key)
         if rate is None:
             rate = self._in_rate[key] = InboundRate(tcfg.max_rate_hz, now)
-        if not rate.allow(now):
+        held = self._held.get(key)
+        if held or not rate.allow(now):
+            if tcfg.delivery != "reliable":
+                self._drop(env.topic, "rate")
+                return False
+            return self._hold(key, peer, tcfg, env, now)
+        return self._deliver(peer, tcfg, env, now)
+
+    def hold_limit(self, tcfg: TopicConfig) -> int:
+        """How many over-rate ``reliable`` messages one (peer, topic) may
+        have waiting: a returning peer's whole SDK backlog
+        (``max_pending_per_peer``), or five seconds at the topic's rate if
+        that is more."""
+        return max(3, self.cfg.max_pending_per_peer, math.ceil(tcfg.max_rate_hz * 5))
+
+    def _hold(self, key, peer: PeerConfig, tcfg: TopicConfig, env: Envelope, now: float) -> bool:
+        """A ``reliable`` message over the receiving rate waits (in order)
+        and is published when the rate allows, instead of being lost. A peer
+        that reconnects after an outage delivers its backlog in one burst."""
+        held = self._held.setdefault(key, deque())
+        size = self._held_bytes.get(key, 0)
+        if len(held) >= self.hold_limit(tcfg) or size + len(env.data) > HOLD_BYTES_MAX:
             self._drop(env.topic, "rate")
             return False
+        held.append((peer, env))
+        self._held_bytes[key] = size + len(env.data)
+        _inc(self.topic_stats[env.topic], "in_held_for_rate")
+        if len(held) == 1:
+            wait = self._in_rate[key].next_available(now)
+            self.mesh.call_later(max(wait, 0.001), lambda key=key: self._release(key))
+        return False
+
+    def _release(self, key) -> None:
+        """Runs on the mesh thread: publishes held messages as the rate allows."""
+        held = self._held.get(key)
+        if not held:
+            return
+        now = self._clock()
+        rate = self._in_rate[key]
+        while held and rate.allow(now):
+            peer, env = held.popleft()
+            self._held_bytes[key] = max(0, self._held_bytes.get(key, 0) - len(env.data))
+            tcfg = self._in_cfg.get(env.topic)
+            if tcfg is not None:
+                try:
+                    self._deliver(peer, tcfg, env, now)
+                except Exception:
+                    log.exception("publishing a held message failed")
+        if held:
+            wait = rate.next_available(now)
+            self.mesh.call_later(max(wait, 0.001), lambda key=key: self._release(key))
+        else:
+            self._held.pop(key, None)
+            self._held_bytes.pop(key, None)
+
+    def held_count(self) -> int:
+        return sum(len(q) for q in list(self._held.values()))
+
+    def _deliver(self, peer: PeerConfig, tcfg: TopicConfig, env: Envelope, now: float) -> bool:
         if tcfg.validate and self._validate is not None and not self._validate(tcfg, env.data):
             self._drop(env.topic, "invalid_payload")
             return False
@@ -337,6 +528,8 @@ class BridgeCore:
             return
         _inc(self.stats, "link_up_events" if up else "link_down_events")
         if up:
+            self._beacon(peer)
+            self._replay(peer)
             # A fresh link: the latest values are worth sending again soon.
             self._wake()
             return
@@ -357,12 +550,28 @@ class BridgeCore:
             except Exception:
                 log.exception("link-loss publish on %s failed", local)
 
+    def _replay(self, peer: PeerConfig) -> None:
+        """Sends a transient-local topic's retained envelopes to a peer whose
+        link just came up. They keep their run and sequence numbers, so a
+        receiver that already has them drops them as repeats."""
+        for topic, retained in self._retained.items():
+            tcfg = self._out_cfg[topic]
+            if tcfg.peers and peer.name not in tcfg.peers:
+                continue
+            for text in list(retained):
+                if self._send(peer, tcfg, text):
+                    _inc(self.topic_stats[topic], "replayed_on_link_up")
+
     # -- status -------------------------------------------------------------
 
     def status(self) -> Dict[str, object]:
         topics: Dict[str, Dict[str, int]] = {}
         for name, st in self.topic_stats.items():
             merged = dict(st)
+            # A snapshot: the mesh thread changes _held while this runs.
+            held = sum(len(q) for (_, t), q in list(self._held.items()) if t == name)
+            if held:
+                merged["in_held_now"] = held
             out = self.outbound.get(name)
             if out is not None:
                 for k, v in out.stats.items():
@@ -379,6 +588,10 @@ class BridgeCore:
                     "link_up": bool(link and link.up),
                     "connected": bool(link and link.connected),
                     "session": bool(link and link.session),
+                    "clock_offset_ms": (
+                        None if self.peer_clock_offset_ms(p.address) is None
+                        else round(self.peer_clock_offset_ms(p.address))
+                    ),
                 }
             )
         return {

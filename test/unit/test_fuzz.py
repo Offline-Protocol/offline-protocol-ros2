@@ -283,9 +283,9 @@ def test_core_survives_fuzzed_inbound_traffic(tmp_path):
             if topic == "/pose":
                 assert len(data) <= 256
     assert "/cmd_vel" not in {lc for lc, tp, d in published if lc == "/cmd_vel"}
-    # Nothing is sent back out by inbound traffic except the both topic's echo
-    # filter, which never sends at all.
-    assert core.mesh.sent == []
+    # Inbound traffic never makes the bridge send data back out. The only
+    # sends are clock beacons, which the random link-up events trigger.
+    assert all(decode(text).topic == "/_opros2/clock" for _, text in core.mesh.sent)
     dropped = sum(v for k, v in core.stats.items() if k.startswith("in_"))
     messages = sum(1 for p in published if p[2] != b"ZERO")
     assert dropped + messages <= n

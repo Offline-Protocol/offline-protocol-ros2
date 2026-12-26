@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -148,7 +149,14 @@ class MeshLink:
             "events_failed": 0,
             "unknown_sender": 0,
             "unencrypted_dropped": 0,
+            "expired": 0,
         }
+        #: Called on the mesh thread as ``on_failed(topic, address, expired)``
+        #: when the SDK gives up on a reliable message (set by the core).
+        self.on_failed: Optional[Callable[[Optional[str], str, bool], None]] = None
+        # message id -> (topic, peer address) of reliable sends, for
+        # message_failed events; the oldest are forgotten first.
+        self._sent_ids: "OrderedDict[str, tuple]" = OrderedDict()
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -297,7 +305,18 @@ class MeshLink:
                                 log.exception("link callback failed")
             except Exception:
                 log.exception("link check failed")
+            self._sample_sdk_queues()
             await asyncio.sleep(period)
+
+    def _sample_sdk_queues(self) -> None:
+        """The SDK's own queue sizes, for the status topic."""
+        protocol = getattr(self._pm, "protocol", None)
+        for key, getter in (("sdk_pending_acks", "get_pending_ack_count"),
+                            ("sdk_retry_queue", "get_retry_queue_size")):
+            try:
+                self.stats[key] = int(getattr(protocol, getter)())
+            except Exception:
+                pass
 
     def _ble_linked(self, address: str) -> bool:
         try:
@@ -334,6 +353,15 @@ class MeshLink:
                 log.exception("inbound handler failed")
         elif etype == "message_failed":
             self.stats["events_failed"] += 1
+            expired = "expired" in str(event.get("reason", "")).lower()
+            if expired:
+                self.stats["expired"] += 1
+            topic, address = self._sent_ids.pop(str(event.get("message_id")), (None, ""))
+            if self.on_failed is not None and address:
+                try:
+                    self.on_failed(topic, address, expired)
+                except Exception:
+                    log.exception("failure callback failed")
 
     def _dropped(self, reason: str) -> None:
         if self._on_drop is not None:
@@ -373,6 +401,7 @@ class MeshLink:
         delivery: str,
         priority: str = "medium",
         ttl_ms: int = 0,
+        topic: Optional[str] = None,
     ) -> bool:
         """Sends one envelope to one peer. Must run on the mesh thread.
 
@@ -394,11 +423,15 @@ class MeshLink:
                 )
             else:
                 expires = int(time.time() * 1000) + ttl_ms if ttl_ms > 0 else None
-                self._pm.protocol.send_message_rich(
+                mid = self._pm.protocol.send_message_rich(
                     address,
                     text,
                     SendMessageOptions(priority=prio, expires_at_ms=expires),
                 )
+                if isinstance(mid, str):
+                    self._sent_ids[mid] = (topic, address)
+                    while len(self._sent_ids) > 8192:
+                        self._sent_ids.popitem(last=False)
             self.stats["sent"] += 1
             return True
         except Exception as exc:

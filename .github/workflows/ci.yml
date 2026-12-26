@@ -96,12 +96,59 @@ jobs:
             ros2 launch offline_protocol_ros2 bridge.launch.py --show-args | grep config_file
             ros2 pkg prefix offline_protocol_ros2
           "
+      - name: README quickstart from the tarball, in a clean ROS 2 image
+        run: |
+          docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/test:/test:ro" ros:${{ matrix.distro }}-ros-base bash -ec "
+            apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
+            PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
+            mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /artifacts/${PKG_NAME}.tar.gz
+            source /opt/ros/${{ matrix.distro }}/setup.bash
+            source /opt/offline_protocol_ros2/install/setup.bash
+            bash /test/quickstart_smoke.sh
+          "
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ros2-${{ matrix.distro }}-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: warn
+
+  release-quickstart:
+    name: README quickstart from the latest published release (${{ matrix.distro }} ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the release tarball and check its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rel && cd rel
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "Latest release: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "offline-protocol-ros2-*-${{ matrix.distro }}-linux-${{ matrix.arch }}.tar.gz*"
+          sha256sum -c ./*.sha256
+      - name: Install it in a clean ROS 2 image and run the README quickstart
+        run: |
+          docker run --rm -v "$PWD/rel:/rel:ro" -v "$PWD/test:/test:ro" ros:${{ matrix.distro }}-ros-base bash -ec "
+            apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
+            PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
+            mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /rel/*.tar.gz
+            source /opt/ros/${{ matrix.distro }}/setup.bash
+            source /opt/offline_protocol_ros2/install/setup.bash
+            bash /test/quickstart_smoke.sh
+          "
 
   netem:
     name: Impairment ROS 2 ${{ matrix.distro }} (netns, tc netem)
@@ -145,7 +192,7 @@ jobs:
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit, ros]
+    needs: [unit, ros, netem]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

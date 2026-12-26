@@ -36,19 +36,26 @@ def free_port() -> int:
 class Recorder:
     def __init__(self) -> None:
         self.items = []
+        self.times = []
         self.lock = threading.Lock()
 
     def publish(self, local, tcfg, data):
         with self.lock:
             self.items.append((local, data))
+            self.times.append(time.monotonic())
 
     def zero(self, local, tcfg):
         with self.lock:
             self.items.append((local, b"ZERO"))
+            self.times.append(time.monotonic())
 
     def on(self, local):
         with self.lock:
             return [d for n, d in self.items if n == local]
+
+    def on_timed(self, local):
+        with self.lock:
+            return [(t, d) for (n, d), t in zip(self.items, self.times) if n == local]
 
 
 def until(pred, timeout=30.0, what="condition", dump=None):
@@ -217,9 +224,19 @@ def test_everything_over_one_link(pair):
     quiet = time.monotonic() - t_last
     assert quiet < 2.0, quiet
     assert core_a.mesh.link_up(core_b.address), "the zero came from the watchdog, not link loss"
-    assert core_a.topic_stats["/cmd_watch"]["stale_zero_published"] == 1
     time.sleep(1.0)
-    assert ra.on("/cmd_watch").count(b"ZERO") == 1, "one zero per silence"
+    timed = ra.on_timed("/cmd_watch")
+    last = max(i for i, (_, d) in enumerate(timed) if d == b"w9")
+    # One zero for the silence after the last command, and no more.
+    assert [d for _, d in timed[last + 1:]] == [b"ZERO"], timed[last:]
+    # A shared CI runner can stall for more than 300 ms between two of the
+    # commands; that is a real silence and gets its own zero. Any zero
+    # before the last command must follow such a gap.
+    for i, (t, d) in enumerate(timed[:last]):
+        if d == b"ZERO":
+            assert i > 0 and t - timed[i - 1][0] >= 0.25, ("zero without a silence", timed)
+    zeros = sum(1 for _, d in timed if d == b"ZERO")
+    assert core_a.topic_stats["/cmd_watch"]["stale_zero_published"] == zeros
 
     # Every message the SDK delivered in this test was reported encrypted.
     assert len(events.flags) >= 30 and all(f is True for f in events.flags), events.flags[:5]

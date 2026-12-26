@@ -27,6 +27,9 @@ RELIABILITIES = ("reliable", "best_effort")
 DURABILITIES = ("volatile", "transient_local")
 LINK_LOSS_ACTIONS = ("none", "publish_zero")
 
+#: Topic names under this prefix are the adapter's own (the clock beacon).
+RESERVED_PREFIX = "/_opros2"
+
 _TOPIC_RE = re.compile(r"^/[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*$")
 _NAMESPACE_RE = re.compile(r"^(/[A-Za-z_][A-Za-z0-9_]*)+$")
 _TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$")
@@ -220,6 +223,10 @@ def _parse_peer(raw: Any, path: str) -> PeerConfig:
     return peer
 
 
+def _reserved(name: str) -> bool:
+    return name == RESERVED_PREFIX or name.startswith(RESERVED_PREFIX + "/")
+
+
 def _parse_topic(raw: Any, path: str) -> TopicConfig:
     keys = (
         "topic", "type", "direction", "peers", "remap", "delivery", "max_rate_hz",
@@ -229,6 +236,7 @@ def _parse_topic(raw: Any, path: str) -> TopicConfig:
     raw = _take(raw, path, keys)
     topic = _str(raw.get("topic"), f"{path}.topic")
     _expect(bool(_TOPIC_RE.match(topic)), f"{path}.topic", "must be an absolute ROS topic name")
+    _expect(not _reserved(topic), f"{path}.topic", f"names under {RESERVED_PREFIX} are reserved")
     msg_type = _str(raw.get("type"), f"{path}.type")
     _expect(
         bool(_TYPE_RE.match(msg_type)), f"{path}.type", "must look like geometry_msgs/msg/Twist"

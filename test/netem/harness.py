@@ -70,6 +70,20 @@ def until(pred: Callable[[], Any], timeout: float, what: str,
     raise AssertionError(f"{what}: not within {timeout:g} s{extra}")
 
 
+def wait_keys(probe, topic: str, want, timeout: float, what: str, net=None, name=None) -> None:
+    """Waits until every key in ``want`` has arrived on ``topic``; on
+    failure names the missing ones and dumps both bridges' status."""
+    want = set(want)
+
+    def dump():
+        got = set(probe.keys(topic, name=name))
+        missing = sorted(want - got, key=lambda k: (len(k), k))
+        text = f"missing {len(missing)} of {len(want)}: {missing[:40]}"
+        return text + ("\n" + net.dump() if net is not None else "")
+
+    until(lambda: want <= set(probe.keys(topic, name=name)), timeout, what, dump)
+
+
 def isolation_env() -> Dict[str, str]:
     env = dict(os.environ)
     env.pop("ROS_DOMAIN_ID", None)
@@ -404,7 +418,12 @@ class Net:
     def dump(self) -> str:
         parts = []
         for m in self.machines:
-            parts.append(f"--- bridge {m.name} (alive={m.alive()}) log tail ---\n{m.log_tail()}")
+            parts.append(f"--- bridge {m.name} (alive={m.alive()}) log tail ---\n{m.log_tail(40)}")
+            try:
+                st = m.status() if m.probe else {}
+                parts.append(f"--- bridge {m.name} status ---\n{json.dumps(st, sort_keys=True)}")
+            except Exception as exc:
+                parts.append(f"--- bridge {m.name} status unavailable: {exc!r}")
         return "\n".join(parts)
 
     def all_linked(self) -> bool:
