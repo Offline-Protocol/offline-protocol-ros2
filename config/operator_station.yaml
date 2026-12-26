@@ -1,0 +1,67 @@
+# An operator laptop that watches two robots and drives one of them.
+# Inbound topics from each robot land under that robot's namespace.
+
+bridge:
+  name: operator
+  state_dir: ~/.local/share/offline-protocol-ros2/operator
+  store_key_env: OFFLINE_PROTOCOL_STORE_KEY
+
+transport:
+  lan:
+    listen_host: 0.0.0.0
+    listen_port: 7878
+
+peers:
+  - name: robot1
+    address: off1qreplacewithrobot1address00000000000000
+    endpoint: 192.168.50.21:7878
+  - name: robot2
+    address: off1qreplacewithrobot2address00000000000000
+    endpoint: 192.168.50.22:7878
+
+topics:
+  - topic: /robot1/pose
+    type: geometry_msgs/msg/PoseStamped
+    direction: in
+    peers: [robot1]
+    max_rate_hz: 5
+    max_message_bytes: 512
+  - topic: /robot1/odom
+    type: nav_msgs/msg/Odometry
+    direction: in
+    peers: [robot1]
+    max_rate_hz: 2
+    max_message_bytes: 1024
+  - topic: /robot1/battery
+    type: sensor_msgs/msg/BatteryState
+    direction: in
+    peers: [robot1]
+    max_rate_hz: 0.5
+    max_message_bytes: 1024
+  - topic: /robot1/scan_low_rate
+    type: sensor_msgs/msg/LaserScan
+    direction: in
+    peers: [robot1]
+    max_rate_hz: 1
+    max_message_bytes: 8192
+  - topic: /robot1/events
+    type: std_msgs/msg/String
+    direction: in
+    peers: [robot1]
+    delivery: reliable
+    max_rate_hz: 5
+  - topic: /robot1/cmd_vel
+    type: geometry_msgs/msg/Twist
+    direction: out
+    peers: [robot1]
+    delivery: latest
+    max_rate_hz: 20
+    max_message_bytes: 256
+    priority: high
+
+  - topic: /robot2/pose
+    type: geometry_msgs/msg/PoseStamped
+    direction: in
+    peers: [robot2]
+    max_rate_hz: 5
+    max_message_bytes: 512

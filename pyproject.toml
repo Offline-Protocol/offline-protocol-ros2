@@ -1,0 +1,16 @@
+# Tooling only (ruff, pytest). The ROS package is built by colcon from
+# setup.py and package.xml.
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
+[tool.ruff.lint.isort]
+known-third-party = ["launch", "launch_ros", "rclpy", "rosidl_runtime_py", "std_msgs", "geometry_msgs", "sensor_msgs"]
+known-first-party = ["offline_protocol_ros2"]

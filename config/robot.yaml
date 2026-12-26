@@ -1,0 +1,72 @@
+# A field robot that shares its pose, odometry, battery and a downsampled
+# scan with an operator station, and takes velocity commands from it.
+#
+# Replace the operator's address with the one printed by
+#   ros2 run offline_protocol_ros2 identity --config operator_station.yaml
+# on the operator machine.
+
+bridge:
+  name: robot1
+  state_dir: /var/lib/offline-protocol-ros2/robot1
+  store_key_env: OFFLINE_PROTOCOL_STORE_KEY
+  status_topic: /offline_protocol_bridge/status
+
+transport:
+  lan:
+    listen_host: 0.0.0.0
+    listen_port: 7878
+
+peers:
+  - name: operator
+    address: off1qreplacewiththeoperatoraddress000000000
+    endpoint: 192.168.50.10:7878
+
+topics:
+  - topic: /robot1/pose
+    type: geometry_msgs/msg/PoseStamped
+    direction: out
+    delivery: latest
+    max_rate_hz: 5
+    max_message_bytes: 512
+
+  - topic: /robot1/odom
+    type: nav_msgs/msg/Odometry
+    direction: out
+    delivery: latest
+    max_rate_hz: 2
+    max_message_bytes: 1024
+
+  - topic: /robot1/battery
+    type: sensor_msgs/msg/BatteryState
+    direction: out
+    delivery: latest
+    max_rate_hz: 0.5
+    max_message_bytes: 1024
+
+  - topic: /robot1/scan_low_rate
+    type: sensor_msgs/msg/LaserScan
+    direction: out
+    delivery: latest
+    max_rate_hz: 1
+    max_message_bytes: 8192
+
+  - topic: /robot1/events
+    type: std_msgs/msg/String
+    direction: out
+    delivery: reliable
+    max_rate_hz: 5
+    queue_depth: 50
+    ttl_ms: 600000
+    priority: high
+
+  # Velocity commands from the operator. A command older than the link is
+  # never replayed (latest delivery), and a zero Twist is published when the
+  # operator link drops, so the base stops.
+  - topic: /robot1/cmd_vel
+    type: geometry_msgs/msg/Twist
+    direction: in
+    peers: [operator]
+    delivery: latest
+    max_rate_hz: 20
+    max_message_bytes: 256
+    on_link_loss: publish_zero

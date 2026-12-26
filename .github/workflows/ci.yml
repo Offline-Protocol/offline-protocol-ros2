@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SDK_VERSION: "0.36.0"
+
+jobs:
+  unit:
+    name: Unit and SDK tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: pip install pyyaml pytest ruff "offline-protocol-sdk==${SDK_VERSION}"
+      - name: Lint
+        run: ruff check .
+      - name: Unit tests (no ROS, no network)
+        run: python -m pytest -v test/unit
+      - name: Two bridge cores over a real SDK link (no ROS)
+        run: python -m pytest -v test/sdk
+
+  ros:
+    name: ROS 2 ${{ matrix.distro }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (installs the SDK and builds the package with colcon)
+        run: |
+          docker build -f docker/Dockerfile \
+            --build-arg ROS_DISTRO=${{ matrix.distro }} \
+            --build-arg SDK_VERSION=${SDK_VERSION} \
+            -t opros2:${{ matrix.distro }} .
+      - name: Unit, SDK and two-graph end-to-end tests inside ROS 2 ${{ matrix.distro }}
+        run: |
+          mkdir -p artifacts
+          docker run --rm \
+            -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs \
+            opros2:${{ matrix.distro }} \
+            bash -c "cd /ws/src/offline_protocol_ros2 && python3 -m pytest -v -s -p no:cacheprovider test/unit test/sdk test/integration"
+      - name: Package the colcon install space
+        run: |
+          name=offline-protocol-ros2-${GITHUB_REF_NAME#v}-${{ matrix.distro }}-linux-${{ matrix.arch }}
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) name=offline-protocol-ros2-dev-${{ matrix.distro }}-linux-${{ matrix.arch }};; esac
+          echo "PKG_NAME=$name" >> "$GITHUB_ENV"
+          docker run --rm -v "$PWD/artifacts:/artifacts" opros2:${{ matrix.distro }} \
+            bash -c "tar -C /ws -czf /artifacts/$name.tar.gz install"
+          (cd artifacts && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Install the tarball in a clean ROS 2 image and smoke test it
+        run: |
+          docker run --rm -v "$PWD/artifacts:/artifacts" ros:${{ matrix.distro }}-ros-base bash -euc "
+            apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
+            PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
+            mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /artifacts/${PKG_NAME}.tar.gz
+            source /opt/ros/${{ matrix.distro }}/setup.bash
+            source /opt/offline_protocol_ros2/install/setup.bash
+            key=\$(ros2 run offline_protocol_ros2 identity --new-store-key)
+            test \${#key} -eq 64
+            ros2 launch offline_protocol_ros2 bridge.launch.py --show-args | grep config_file
+            ros2 pkg prefix offline_protocol_ros2
+          "
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ros2-${{ matrix.distro }}-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: warn
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [unit, ros]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Collect artifacts
+        run: |
+          mkdir -p release
+          find dl -name 'offline-protocol-ros2-*.tar.gz*' -exec cp {} release/ \;
+          version=${GITHUB_REF_NAME#v}
+          git archive --format=tar.gz --prefix=offline_protocol_ros2-$version/ -o release/offline-protocol-ros2-$version-source.tar.gz HEAD
+          (cd release && sha256sum offline-protocol-ros2-$version-source.tar.gz > offline-protocol-ros2-$version-source.tar.gz.sha256)
+          ls -l release
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "offline_protocol_ros2 $GITHUB_REF_NAME" \
+            --notes-file notes.md --verify-tag

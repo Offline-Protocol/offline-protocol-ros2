@@ -1,0 +1,32 @@
+# Robots in a small team share one topic both ways (for example a list of
+# claimed task ids). Each peer's copy lands under its namespace, so nothing
+# loops: /team/claims from robot2 is published here as /robot2/team/claims.
+
+bridge:
+  name: robot3
+  state_dir: /var/lib/offline-protocol-ros2/robot3
+
+transport:
+  lan:
+    listen_port: 7878
+    discover: false
+
+peers:
+  - name: robot1
+    address: off1qreplacewithrobot1address00000000000000
+    endpoint: 10.42.0.11:7878
+    namespace: /robot1
+  - name: robot2
+    address: off1qreplacewithrobot2address00000000000000
+    endpoint: 10.42.0.12:7878
+    namespace: /robot2
+
+topics:
+  - topic: /team/claims
+    type: std_msgs/msg/String
+    direction: both
+    delivery: reliable
+    max_rate_hz: 2
+    max_message_bytes: 2048
+    queue_depth: 20
+    ttl_ms: 300000

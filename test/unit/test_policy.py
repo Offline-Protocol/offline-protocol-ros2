@@ -1,0 +1,126 @@
+from offline_protocol_ros2.policy import (
+    EchoFilter,
+    InboundOrder,
+    InboundRate,
+    OutboundTopic,
+    TokenBucket,
+)
+
+
+def test_token_bucket_rate():
+    b = TokenBucket(10, now=0.0)
+    assert b.try_take(0.0)
+    assert not b.try_take(0.01)
+    assert abs(b.next_available(0.01) - 0.09) < 1e-9
+    assert b.try_take(0.1)
+    # Over one simulated second at 1 kHz offers, only about 10 pass.
+    passed = sum(b.try_take(0.1 + i / 1000) for i in range(1, 1001))
+    assert 9 <= passed <= 11
+
+
+def test_latest_keeps_only_newest():
+    t = OutboundTopic(delivery="latest", max_rate_hz=2, max_message_bytes=100, queue_depth=0)
+    assert t.offer(b"a", 0.0)
+    items, wait = t.poll(0.0)
+    assert items == [b"a"] and wait == -1.0
+    for i in range(10):
+        t.offer(bytes([i]), 0.01 * i)
+    items, wait = t.poll(0.1)
+    assert items == [] and 0 < wait <= 0.5
+    items, _ = t.poll(0.5)
+    assert items == [bytes([9])]
+    assert t.stats["replaced_latest"] == 9
+    assert t.pending() == 0
+
+
+def test_size_limit():
+    t = OutboundTopic(delivery="latest", max_rate_hz=10, max_message_bytes=4, queue_depth=0)
+    assert not t.offer(b"12345", 0.0)
+    assert t.offer(b"1234", 0.0)
+    assert t.stats["dropped_oversize"] == 1
+
+
+def test_reliable_queue_is_bounded_drop_oldest():
+    t = OutboundTopic(delivery="reliable", max_rate_hz=1, max_message_bytes=100, queue_depth=3)
+    for i in range(5):
+        t.offer(bytes([i]), 0.0)
+    assert t.stats["dropped_queue_full"] == 2
+    items, wait = t.poll(0.0)
+    assert items == [bytes([2])] and wait > 0
+    items, _ = t.poll(1.0)
+    assert items == [bytes([3])]
+    items, wait = t.poll(2.0)
+    assert items == [bytes([4])] and wait == -1.0
+
+
+def test_reliable_without_queue_drops_over_rate():
+    t = OutboundTopic(delivery="reliable", max_rate_hz=1, max_message_bytes=100, queue_depth=0)
+    assert t.offer(b"a", 0.0)
+    assert not t.offer(b"b", 0.1)
+    assert t.stats["dropped_rate"] == 1
+    assert t.poll(0.1)[0] == [b"a"]
+
+
+def test_clear():
+    t = OutboundTopic(delivery="reliable", max_rate_hz=1, max_message_bytes=100, queue_depth=5)
+    t.offer(b"a", 0)
+    t.offer(b"b", 0)
+    assert t.clear() == 2 and t.pending() == 0
+
+
+def test_inbound_order_latest_drops_stale_and_dupes():
+    o = InboundOrder("latest")
+    assert o.accept("boot1", 5) == (True, "ok")
+    assert o.accept("boot1", 5) == (False, "duplicate")
+    assert o.accept("boot1", 3) == (False, "stale")
+    assert o.accept("boot1", 6)[0]
+    # The sender restarted: its numbering starts again.
+    assert o.accept("boot2", 1)[0]
+
+
+def test_inbound_order_reliable_allows_reordering_but_not_dupes():
+    o = InboundOrder("reliable")
+    assert o.accept("b", 2)[0]
+    assert o.accept("b", 1)[0]
+    assert o.accept("b", 1) == (False, "duplicate")
+
+
+def test_inbound_order_window_is_bounded():
+    o = InboundOrder("reliable", window=10)
+    for i in range(100):
+        o.accept("b", i)
+    assert len(o._seen) == 10
+
+
+def test_echo_filter_matches_once_and_expires():
+    e = EchoFilter(ttl_s=1.0)
+    e.note_published("/t", b"x", 0.0)
+    assert e.is_echo("/t", b"x", 0.1)
+    assert not e.is_echo("/t", b"x", 0.2)
+    assert not e.is_echo("/other", b"x", 0.2)
+    e.note_published("/t", b"y", 0.0)
+    assert not e.is_echo("/t", b"y", 2.0)
+
+
+def test_echo_filter_counts_repeats():
+    e = EchoFilter()
+    e.note_published("/t", b"same", 0.0)
+    e.note_published("/t", b"same", 0.0)
+    assert e.is_echo("/t", b"same", 0.1)
+    assert e.is_echo("/t", b"same", 0.1)
+    assert not e.is_echo("/t", b"same", 0.1)
+
+
+def test_echo_filter_capacity():
+    e = EchoFilter(ttl_s=100, capacity=5)
+    for i in range(50):
+        e.note_published("/t", bytes([i]), 0.0)
+    assert len(e._entries) <= 5
+
+
+def test_inbound_rate():
+    r = InboundRate(10, now=0.0)
+    passed = sum(r.allow(i / 1000) for i in range(2000))
+    # 2 s at 12 per second plus a burst of 3.
+    assert passed <= 2 * 12 + 3 + 1
+    assert passed >= 20

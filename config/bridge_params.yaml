@@ -1,0 +1,6 @@
+# ROS 2 parameter file for the bridge node. The topic allowlist lives in the
+# YAML file named by config_file (nested lists do not fit ROS parameters).
+offline_protocol_bridge:
+  ros__parameters:
+    config_file: /etc/offline-protocol-ros2/robot1.yaml
+    log_level: info
