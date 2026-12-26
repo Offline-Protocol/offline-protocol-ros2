@@ -569,11 +569,14 @@ def test_link_loss_stops_the_robot_and_nothing_piles_up(world):
     until(lambda: gb.topic("/chatter").get("published", 0) >= 3, 60,
           "queued reliable messages published by the restarted bridge",
           lambda: json.dumps([ga.status, gb.status], indent=1) + bridges.dump())
-    # ...and they reached a subscriber in graph B.
+    # ...and they reached a subscriber in graph B. Order across a reconnect
+    # is not guaranteed by the SDK, so compare as a set.
+    wanted = {f"while you were away {i}" for i in range(3)}
     until(
-        lambda: [m.data for m in gb.got("/robot_a/chatter")][-3:]
-        == [f"while you were away {i}" for i in range(3)],
-        60, "queued reliable messages delivered after reconnect", bridges.dump,
+        lambda: wanted <= {m.data for m in gb.got("/robot_a/chatter")},
+        30, "queued reliable messages received in graph B",
+        lambda: repr([m.data for m in gb.got("/robot_a/chatter")]) + "\n"
+        + json.dumps(gb.status, indent=1),
     )
     # And live traffic flows again.
     msg = PoseStamped()
