@@ -81,7 +81,9 @@ command timeout in your base controller as well.
 ## Two bridges on one machine
 
 Each needs its own `bridge.name`, `state_dir`, store key variable (or key)
-and `listen_port`. They can share one ROS graph or use different domains.
+and `listen_port`. They can share one ROS graph or use different domains; in
+one graph, also give each its own `bridge.status_topic` and node name
+(`node_name:=` in the launch file).
 
 ## Collecting a report
 

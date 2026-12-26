@@ -172,9 +172,12 @@ file at start-up and names the key that is wrong.
 - **Bandwidth.** Over Bluetooth LE expect kilobytes per second, and less for
   each extra hop. Over a LAN or IP radio, the radio sets the limit. Size your
   topics for the slowest link you will meet.
-- **Latency.** On loopback in CI a reliable `String` crosses both bridges in
-  tens of milliseconds (the latency test prints p50 and p95 in the CI log).
-  Over radios and multiple hops expect hundreds of milliseconds to seconds.
+- **Latency.** On loopback in CI, publish to receive through both bridges
+  for a reliable `String` measured 6.6 to 8.1 ms at the median and under
+  11 ms at p95 across the four Humble and Jazzy jobs (the latency test prints
+  its numbers in the CI log). That is the bridge and SDK overhead with no
+  radio. Over radios and multiple hops expect hundreds of milliseconds to
+  seconds.
 - **Message size.** At most 190000 bytes of serialized message per message
   (the SDK's 256 KiB text limit after base64). The default per-topic limit is
   64 KiB; keep real topics much smaller.
