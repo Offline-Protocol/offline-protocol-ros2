@@ -277,6 +277,14 @@ class Bridges:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(10)
 
+    def alive(self) -> bool:
+        """Fails at once if a bridge process has exited."""
+        for which, proc in self.procs.items():
+            code = proc.poll()
+            if code is not None:
+                raise AssertionError(f"bridge {which} exited with code {code}\n{self.dump()}")
+        return True
+
     def dump(self) -> str:
         parts = []
         for which, path in self.logs.items():
@@ -307,7 +315,7 @@ def world():
     try:
         bridges.start("a")
         bridges.start("b")
-        until(lambda: ga.link_up() and gb.link_up(), LINK_TIMEOUT,
+        until(lambda: bridges.alive() and ga.link_up() and gb.link_up(), LINK_TIMEOUT,
               "bridges linked over Offline Protocol", bridges.dump)
         # Listeners on B (and A) for everything the tests check.
         gb.listen("/robot_a/chatter", String)
