@@ -85,7 +85,7 @@ architecture):
 
 ```bash
 sudo mkdir -p /opt/offline_protocol_ros2
-sudo tar -C /opt/offline_protocol_ros2 -xzf offline-protocol-ros2-0.1.1-jazzy-linux-aarch64.tar.gz
+sudo tar -C /opt/offline_protocol_ros2 -xzf offline-protocol-ros2-0.1.2-jazzy-linux-aarch64.tar.gz
 source /opt/ros/jazzy/setup.bash
 source /opt/offline_protocol_ros2/install/setup.bash
 ```
@@ -248,6 +248,21 @@ Set `bridge.state_dir` to `/var/lib/offline-protocol-ros2/<name>` to match the
 unit's `StateDirectory`. The unit runs as user `ros`; change `User=` and
 `Group=` to your robot's service account.
 
+On the side that listens, accept the mesh port only from your peers'
+addresses. Any device that can reach the port can otherwise slow the bridge
+by sending large first frames (README, Security model):
+
+```bash
+sudo iptables -A INPUT -p tcp --dport 7878 -s <peer address> -j ACCEPT   # one line per peer
+sudo iptables -A INPUT -p tcp --dport 7878 -j DROP
+sudo apt install -y iptables-persistent && sudo netfilter-persistent save
+```
+
+With `ufw` the equivalent is `sudo ufw allow from <peer address> to any port
+7878 proto tcp` for each peer and `sudo ufw deny 7878/tcp`. CI tests the
+`iptables` form. A side that only dials out can set
+`transport.lan.listen_port: null` and expose nothing.
+
 ## 7. Monitor it
 
 The bridge publishes its state as JSON on `/offline_protocol_bridge/status`
@@ -310,14 +325,17 @@ the radio is slow and multicast discovery floods it.
    in that case.
 
 This is the setup CI exercises: two graphs that cannot see each other,
-joined only by two bridges over a TCP peer stream.
+joined only by two bridges over a TCP peer stream, also with the link
+shaped by `tc netem` (loss up to 50 %, 300 ms delay with jitter, 30 s
+outages) between Linux network namespaces.
 
 ### Several robots sharing a topic
 
 Three bridges in a full mesh sharing a `both` topic are tested at the SDK
-level (`test/sdk/test_trust_and_fleet.py`, without ROS); the ROS end-to-end
-test uses two bridges, so test a fleet of three or more in ROS yourself
-before relying on it.
+level (`test/sdk/test_trust_and_fleet.py`) and in ROS with two robots and an
+operator, each its own graph, under 10 % loss and 50 ms delay
+(`test/netem/test_netem.py::test_three_graphs_under_impairment`). Fleets
+larger than three are not tested.
 
 Each robot lists the others as peers with a namespace, and lists the shared
 topic with `direction: both` (`config/fleet_shared_topic.yaml`). Robot 3
@@ -336,7 +354,10 @@ link returns they are delivered. Pose and battery stay `latest`, so the
 station sees the current values, not a backlog.
 
 CI tests the delivery of messages queued while the receiving bridge was
-down, after it restarts.
+down, after it restarts, and of events sent during a 30 s outage. Give the
+station's bridge a few seconds after it starts: `reliable` messages wait up
+to `bridge.startup_hold_s` (5 s) for your nodes' subscriptions to match, so
+the backlog is not published before anyone listens.
 
 ### Bridge in a container
 
@@ -359,6 +380,10 @@ second, so bridge only the smallest topics at low rates.
 - Measure your link: run the bridge with your real configuration and watch
   `out_replaced_latest`, `no_link_drops` and the receive side's counters for
   an hour on the real radios.
+- Firewall the listen port to your peers (section 6).
+- Sync clocks between the machines (chrony, or GPS time). The bridge
+  corrects `reliable` expiry for a peer whose clock is ahead, but only as
+  well as its last minute of samples.
 - Keep your robot's own safety behaviour (command timeouts, e-stop) in place.
   The bridge is a communication path, not a safety system.
 - Decide your license: the bridge and the SDK are AGPL-3.0. If you ship them

@@ -33,7 +33,10 @@ flowchart LR
 
 Keeping the rules out of the ROS node means they are tested without ROS
 (`test/unit`) and over a real SDK link without ROS (`test/sdk`), and then the
-whole thing is tested again inside ROS 2 Humble and Jazzy (`test/integration`).
+whole thing is tested again inside ROS 2 Humble and Jazzy (`test/integration`),
+between Linux network namespaces under loss, delay, outages, restarts and
+clock skew (`test/netem`), and from a Humble container to a Jazzy one
+(`test/crossdistro`).
 
 ## Why Python on rclpy
 
@@ -94,7 +97,7 @@ topic too):
 | The ROS type in the envelope equals the configured type | `type_mismatch` |
 | Payload is within this bridge's `max_message_bytes` | `oversize` |
 | Not a repeat, and for `latest` not older than what was published | `duplicate`, `stale` |
-| Within this bridge's `max_rate_hz` for that peer and topic (20 % slack, burst 3) | `rate` |
+| Within this bridge's `max_rate_hz` for that peer and topic (20 % slack, burst 3). A `reliable` message over the rate waits instead (see Waiting before publishing) and is dropped only when that wait is full | `rate` |
 | The bytes deserialize as the configured type (`validate: true`) | `invalid_payload` |
 
 A message that passes is published on the local name (see Naming) as raw
@@ -222,6 +225,64 @@ How fast "down" is noticed depends on how the link fails:
 So link state alone can leave a stale `latest` command applied for about
 30 s, or for as long as the hang lasts. That is what the staleness watchdog is for.
 
+## Waiting before publishing
+
+Two cases make an inbound `reliable` message wait in a per (peer, topic)
+FIFO instead of being published at once. Waiting messages keep their order
+and are counted in `in_held_now`.
+
+- **Over the receiving rate.** A peer that comes back after an outage, or
+  restarts, delivers the SDK's backlog in one burst, faster than the
+  topic's `max_rate_hz`. Dropping it would lose exactly the messages
+  `reliable` is for, so they wait and are published at the receiving rate
+  (`in_held_for_rate`). The wait holds at most the larger of
+  `max_pending_per_peer` and five seconds at the topic's rate, and 16 MiB;
+  beyond that a message is dropped as `rate`. `latest` messages over the
+  rate are always dropped.
+- **Just after start.** A restarted bridge gets the SDK's backlog within a
+  second, before DDS discovery has matched its new publishers with the
+  local subscribers, and DDS drops what is published to no one. For at most
+  `bridge.startup_hold_s` (5 s) a `reliable` message waits until its
+  publisher reports a subscriber (`in_held_for_subscribers`). After that,
+  or when the topic genuinely has no subscriber, messages are published as
+  they arrive, as ROS itself would. CI found this one: a restarted operator
+  bridge lost 39 of 50 queued events before the wait existed.
+
+## Transient-local replay
+
+For an outbound topic whose QoS durability is `transient_local`, the bridge
+keeps the envelopes it last sent (the QoS `depth`) and sends them again to
+a peer whenever that peer's link comes up. A latched map or mission then
+reaches a peer that restarted, or that was not linked when it was
+published. The envelopes keep their run and sequence numbers, so a receiver
+that already has them drops them as repeats (`duplicate`, or `stale` for
+`latest`). On the receiving side give the topic the same durability, so the
+local publisher holds the value for late local subscribers.
+
+## Peer clocks and expiry
+
+`reliable` messages with `ttl_ms` carry an absolute expiry (`expires_at_ms`),
+and the receiving SDK drops a message whose expiry has passed by its own
+clock. If the receiver's clock is ahead of the sender's by more than
+`ttl_ms`, every such message would be dropped on arrival. So the bridge:
+
+- sends each linked peer a small clock beacon (topic `/_opros2/clock`, never
+  published to ROS) when the link comes up and every 10 s, carrying its wall
+  clock;
+- estimates each peer's offset from the beacons and the stamps on every
+  envelope: the smallest of the last 60 s of `our receive time - their send
+  time` samples, since delay only ever adds to a sample. The samples are
+  kept relative to our steady clock, so a step of our own wall clock (an
+  NTP or GPS fix) shows in the estimate at once;
+- moves the expiry of each `reliable` send by how far that peer's clock is
+  ahead (`ttl_moved_for_peer_clock`). A peer behind us needs nothing.
+
+The offset is in the status topic (`clock_offset_ms`), and a peer more than
+2 s off is logged once a minute. CI runs one bridge 60 s behind the other
+and then steps the other's clock back an hour while traffic flows. Keep
+clocks synchronised anyway (chrony between the machines): the correction
+is only as good as the last minute of samples.
+
 ## Staleness watchdog
 
 An inbound topic with `stale_after_ms` remembers, per peer, when it last
@@ -244,7 +305,9 @@ second signal. Keep the base controller's own command timeout too.
 
 - The ROS executor thread runs subscription callbacks and the status timer.
   A callback only appends to a bounded structure and wakes the mesh thread.
-  A one-second timer checks that the mesh thread is still running.
+  A one-second timer checks that the mesh thread is still running. Both
+  timers run on the steady clock, so a wall clock that jumps back does not
+  stop them.
 - The mesh thread runs the SDK's asyncio loop: its 100 ms processing loop,
   the transports, the link watcher, the flush scheduler and the staleness
   timer. Inbound
@@ -262,6 +325,10 @@ second signal. Keep the base controller's own command timeout too.
 | Message type not installed | The node exits with code 2 naming the topic and type; the launch files catch it before starting the node |
 | State directory missing or not writable (`identity`) | Exits with code 2, says which directory and prints the `install -d` command to create it |
 | Peer unreachable | See Link state; nothing grows without bound |
+| Peer returns with a backlog, or this bridge restarts with one waiting | `reliable` messages wait and are published at the receiving rate, after a local subscriber has matched (see Waiting before publishing) |
+| A peer's clock, or ours, is far off or is stepped | Expiry of `reliable` messages is corrected (see Peer clocks and expiry); `latest` topics and `reliable` topics without `ttl_ms` do not depend on clocks |
+| A peer keeps sending the wrong type | Each message is dropped and counted; one log line per peer and topic a minute |
+| Something other than a peer connects to the listen port | It cannot get a message into ROS. Connections that send garbage, malformed frames or nothing, or open and close fast, do not disturb the link (tested). Complete first frames of tens of KiB to 1 MiB do: the SDK verifies them on its event loop and the bridge slows to about one message a second while they keep coming. Accept the port only from your peers' addresses (README, Security model) |
 | Malformed or hostile inbound message | Dropped and counted; never published |
 | SDK send error | Counted in `mesh.send_errors`; the message is dropped |
 | The SDK engine's event loop ends after start-up | The node's one-second check sees it, logs the error and exits with code 1, so launch respawn or systemd `Restart=on-failure` starts a fresh process. A wake requested while the loop is not running is not left pending |

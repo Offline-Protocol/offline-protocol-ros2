@@ -96,6 +96,16 @@ jobs:
             ros2 launch offline_protocol_ros2 bridge.launch.py --show-args | grep config_file
             ros2 pkg prefix offline_protocol_ros2
           "
+      - name: README quickstart from the tarball, in a clean ROS 2 image
+        run: |
+          docker run --rm -v "$PWD/artifacts:/artifacts:ro" -v "$PWD/test:/test:ro" ros:${{ matrix.distro }}-ros-base bash -ec "
+            apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
+            PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
+            mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /artifacts/${PKG_NAME}.tar.gz
+            source /opt/ros/${{ matrix.distro }}/setup.bash
+            source /opt/offline_protocol_ros2/install/setup.bash
+            bash /test/quickstart_smoke.sh
+          "
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -103,10 +113,116 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
 
+  release-quickstart:
+    name: README quickstart from the latest published release (${{ matrix.distro }} ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the release tarball and check its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rel && cd rel
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "Latest release: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "offline-protocol-ros2-*-${{ matrix.distro }}-linux-${{ matrix.arch }}.tar.gz*"
+          sha256sum -c ./*.sha256
+      - name: Install it in a clean ROS 2 image and run the README quickstart
+        run: |
+          docker run --rm -v "$PWD/rel:/rel:ro" -v "$PWD/test:/test:ro" ros:${{ matrix.distro }}-ros-base bash -ec "
+            apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null
+            PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q offline-protocol-sdk==${SDK_VERSION}
+            mkdir -p /opt/offline_protocol_ros2 && tar -C /opt/offline_protocol_ros2 -xzf /rel/*.tar.gz
+            source /opt/ros/${{ matrix.distro }}/setup.bash
+            source /opt/offline_protocol_ros2/install/setup.bash
+            bash /test/quickstart_smoke.sh
+          "
+
+  netem:
+    name: Impairment ROS 2 ${{ matrix.distro }} (netns, tc netem)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the netem queueing discipline
+        run: sudo modprobe sch_netem && lsmod | grep -q sch_netem
+      - name: Build the image
+        run: |
+          docker build -f docker/Dockerfile \
+            --build-arg ROS_DISTRO=${{ matrix.distro }} \
+            --build-arg SDK_VERSION=${SDK_VERSION} \
+            -t opros2:${{ matrix.distro }} .
+      - name: Graphs in network namespaces, bridged under loss, delay, reordering, duplication, outages, restarts and clock skew
+        run: |
+          mkdir -p artifacts
+          docker run --rm --privileged \
+            -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs -e OPROS2_NETEM=1 \
+            opros2:${{ matrix.distro }} bash -ec "
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 iptables faketime >/dev/null
+              cd /ws/src/offline_protocol_ros2
+              python3 -m pytest -v -s -p no:cacheprovider -rA test/netem 2>&1 | tee /artifacts/netem.log
+              exit \${PIPESTATUS[0]}
+            "
+      - name: Measured numbers
+        if: always()
+        run: grep -h '^NETEM ' artifacts/netem.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: netem-${{ matrix.distro }}
+          path: artifacts/
+          if-no-files-found: warn
+
+  crossdistro:
+    name: Humble robot to Jazzy operator station (two containers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the Humble and Jazzy images
+        run: |
+          for d in humble jazzy; do
+            docker build -f docker/Dockerfile --build-arg ROS_DISTRO=$d \
+              --build-arg SDK_VERSION=${SDK_VERSION} -t opros2:$d .
+          done
+      - name: Bridge a Humble graph and a Jazzy graph, each in its own container
+        run: |
+          pip install pytest pyyaml
+          OPROS2_CROSSDISTRO=1 TEST_ARTIFACTS=artifacts python -m pytest -v -s -rA test/crossdistro 2>&1 | tee crossdistro.log
+          exit ${PIPESTATUS[0]}
+      - name: Measured numbers
+        if: always()
+        run: grep -h '^CROSSDISTRO ' crossdistro.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crossdistro
+          path: artifacts/
+          if-no-files-found: ignore
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit, ros]
+    needs: [unit, ros, netem, crossdistro]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

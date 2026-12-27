@@ -1,6 +1,6 @@
 # Release checklist (internal)
 
-This repository is private. Versions 0.1.0 and 0.1.1 are released only as a tag and a
+This repository is private. Versions 0.1.0 to 0.1.2 are released only as a tag and a
 GitHub Release inside it. Nothing is published to a public registry until
 every item under "Before public distribution" is done.
 
@@ -9,7 +9,9 @@ every item under "Before public distribution" is done.
 - [ ] `CHANGELOG.md` has a section for the version, with the date
 - [ ] `package.xml`, `setup.py` and `offline_protocol_ros2/__init__.py` carry the same version
 - [ ] `SDK_VERSION` in `.github/workflows/ci.yml`, the Dockerfile default and the README agree with the SDK release tested
-- [ ] CI is green on `main` at the commit to be tagged (all `CI` jobs: unit on Python 3.10 and 3.12, ROS 2 Humble and Jazzy on x86_64 and aarch64)
+- [ ] CI is green on `main` at the commit to be tagged (all `CI` jobs: unit on Python 3.10 and 3.12, ROS 2 Humble and Jazzy on x86_64 and aarch64, the impairment jobs on Humble and Jazzy, and the Humble to Jazzy job)
+- [ ] The `Soak` workflow has passed on that commit (`gh workflow run soak.yml --ref main`), or on a commit with no changes to `offline_protocol_ros2/` since
+- [ ] Measured numbers in the README still match the latest CI logs (`NETEM` and `CROSSDISTRO` lines)
 - [ ] Tag `vX.Y.Z` on that commit and push the tag; the `release` job in `CI` builds the artifacts and creates the GitHub Release with the CHANGELOG section as notes
 - [ ] Check the release lists four install tarballs, the source tarball and a `.sha256` for each
 - [ ] README "What is tested" still matches what CI runs
@@ -24,6 +26,11 @@ every item under "Before public distribution" is done.
 - [ ] Third-party notices: the package itself bundles nothing; check the Docker image's notices (ROS base image, pip dependencies of the SDK)
 - [ ] Contribution terms in CONTRIBUTING.md reviewed by counsel (a CLA or DCO may be needed for the dual license)
 - [ ] Trademark check for "ROS" usage in the name and docs (Open Robotics guidelines)
+
+### Product
+
+- [ ] The listen-port issue in README, Security model (large first frames slow the bridge) is fixed in the SDK (docs/SDK-ASKS.md, ask 10) and the expected failure in `test/netem/test_netem_load.py` removed, or the public README keeps the firewall guidance prominent
+- [ ] Bluetooth LE and at least one real IP radio tested on hardware, or still listed under "Not yet tested"
 
 ### Approval
 

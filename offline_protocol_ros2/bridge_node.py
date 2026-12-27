@@ -21,6 +21,7 @@ import time
 from typing import Dict
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.serialization import deserialize_message, serialize_message
@@ -81,6 +82,7 @@ class BridgeNode(Node):
             publish=self._bridge_publish,
             validate=self._bridge_validate,
             publish_zero=self._bridge_publish_zero,
+            has_subscribers=self._bridge_has_subscribers,
         )
         self._bridge_pubs: Dict[str, object] = {}
         self._bridge_subs = []
@@ -109,13 +111,21 @@ class BridgeNode(Node):
             f"{sum(t.receives for t in self.cfg.topics)} inbound topics, "
             f"{len(self.cfg.peers)} peers"
         )
-        self.create_timer(self.cfg.status_period_s, self._bridge_publish_status)
-        self.create_timer(1.0, self._bridge_check_mesh)
+        # Timers on the steady clock: on the default (system) clock a wall
+        # clock that jumps back stops them until it catches up again, which
+        # would silence the status topic and the engine check for that long.
+        steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(self.cfg.status_period_s, self._bridge_publish_status, clock=steady)
+        self.create_timer(1.0, self._bridge_check_mesh, clock=steady)
 
     # Called on the mesh thread. rclpy publishers are safe to use from
     # another thread than the executor's.
     def _bridge_publish(self, local: str, topic: TopicConfig, data: bytes) -> None:
         self._bridge_pubs[local].publish(data)
+
+    def _bridge_has_subscribers(self, local: str) -> bool:
+        pub = self._bridge_pubs.get(local)
+        return pub is None or pub.get_subscription_count() > 0
 
     def _bridge_validate(self, topic: TopicConfig, data: bytes) -> bool:
         try:

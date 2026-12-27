@@ -1,0 +1,67 @@
+name: Soak
+
+# The long versions of the soak and fuzz tests. CI runs a 3-minute soak and
+# the default fuzz scale on every pull request; this runs them for longer.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Soak length in minutes
+        default: "25"
+      fuzz_scale:
+        description: Multiplier for the fuzz case counts
+        default: "20"
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  SDK_VERSION: "0.36.0"
+
+jobs:
+  soak:
+    name: Soak ${{ inputs.minutes || '25' }} min, ROS 2 ${{ matrix.distro }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the netem queueing discipline
+        run: sudo modprobe sch_netem && lsmod | grep -q sch_netem
+      - name: Build the image
+        run: |
+          docker build -f docker/Dockerfile \
+            --build-arg ROS_DISTRO=${{ matrix.distro }} \
+            --build-arg SDK_VERSION=${SDK_VERSION} \
+            -t opros2:${{ matrix.distro }} .
+      - name: Fuzz at a larger scale
+        run: |
+          docker run --rm -e OPROS2_FUZZ_SCALE=${{ inputs.fuzz_scale || '20' }} opros2:${{ matrix.distro }} \
+            bash -c "cd /ws/src/offline_protocol_ros2 && python3 -m pytest -q -p no:cacheprovider test/unit/test_fuzz.py"
+      - name: Soak
+        run: |
+          mkdir -p artifacts
+          docker run --rm --privileged \
+            -v "$PWD/artifacts:/artifacts" -e TEST_ARTIFACTS=/artifacts/logs -e OPROS2_NETEM=1 \
+            -e OPROS2_SOAK_MINUTES=${{ inputs.minutes || '25' }} \
+            opros2:${{ matrix.distro }} bash -ec "
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 iptables faketime >/dev/null
+              cd /ws/src/offline_protocol_ros2
+              python3 -m pytest -v -s -p no:cacheprovider -rA test/netem/test_netem_soak.py 2>&1 | tee /artifacts/soak.log
+              exit \${PIPESTATUS[0]}
+            "
+      - name: Measured numbers
+        if: always()
+        run: grep -h '^NETEM ' artifacts/soak.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-${{ matrix.distro }}
+          path: artifacts/
+          if-no-files-found: warn

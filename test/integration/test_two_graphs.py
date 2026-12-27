@@ -502,7 +502,10 @@ def test_rate_limits_hold_on_sender_and_receiver(world):
     ga.wait_for_subscriber("/rate_out")
     ga.wait_for_subscriber("/rate_in")
     start = time.monotonic()
-    for i in range(60):  # 3 s at 20 Hz
+    # 7.5 s at 20 Hz. The receiver holds up to max_pending_per_peer (64)
+    # over-rate reliable messages and publishes them at its own rate, so
+    # this sends well over that to see the excess dropped.
+    for i in range(150):
         ga.publish("/rate_out", Int32(data=i))
         ga.publish("/rate_in", Int32(data=i))
         time.sleep(0.05)
@@ -513,9 +516,15 @@ def test_rate_limits_hold_on_sender_and_receiver(world):
     # Sender: 5 Hz, no queue, excess dropped at the source.
     assert 5 <= sent_out <= int(5 * elapsed) + 2, sent_out
     assert ga.topic("/rate_out").get("out_dropped_rate", 0) >= 30
-    # Receiver: 2 Hz (with 20 % slack and a burst of 3), excess dropped by B.
+    # Receiver: 2 Hz (with 20 % slack and a burst of 3). B publishes no
+    # faster than that, holds a bounded backlog and drops the rest.
     assert 2 <= got_in <= int(2.4 * (elapsed + 3.0)) + 3, got_in
     assert gb.topic("/rate_in").get("in_rate", 0) >= 30
+    assert gb.topic("/rate_in").get("in_held_for_rate", 0) >= 30
+    # The held ones keep coming out at B's rate after the sender stopped.
+    n = len(gb.got("/robot_a/rate_in"))
+    time.sleep(3.0)
+    assert len(gb.got("/robot_a/rate_in")) > n
 
 
 def test_type_mismatch_is_refused(world):

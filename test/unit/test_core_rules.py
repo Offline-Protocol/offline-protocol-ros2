@@ -48,7 +48,7 @@ class FakeMesh:
         self.later.append((delay, fn))
         return self.running
 
-    def send(self, address, text, *, delivery, priority, ttl_ms):
+    def send(self, address, text, *, delivery, priority, ttl_ms, topic=None):
         if delivery == "latest" and not self.up.get(address):
             return False
         self.sent.append((address, text, delivery, priority, ttl_ms))

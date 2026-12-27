@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>offline_protocol_ros2</name>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
   <description>Bridges selected ROS 2 topics between robots and operator stations over the Offline Protocol mesh (end-to-end encrypted, no shared network or internet needed), alongside the existing DDS or Zenoh middleware.</description>
   <maintainer email="legal@offlineprotocol.com">Offline Protocol</maintainer>
   <license>AGPL-3.0-only</license>

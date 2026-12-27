@@ -3,10 +3,42 @@
 All notable changes to this project are listed here. Versions follow
 semantic versioning.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-27
+
+Fixes from a test-and-debug pass with network impairment, restarts, clock
+skew, hostile clients, fuzzing and a soak. Private release.
 
 ### Fixed
 
+- Reliable messages were lost when the receiving bridge restarted: the
+  SDK's backlog arrived within a second, before DDS had matched the new
+  publishers with the local subscribers (39 of 50 events lost in one CI
+  run). Inbound `reliable` messages now wait, for at most the new
+  `bridge.startup_hold_s` (5 s), until the publisher has a subscriber.
+- Reliable messages were lost after an outage, a restart or heavy loss: the
+  returning backlog arrives in a burst and the receiver's rate limit dropped
+  it. Over-rate `reliable` messages now wait (bounded: the larger of
+  `max_pending_per_peer` and five seconds at the topic's rate, and 16 MiB)
+  and are published at the receiving rate, in order. Over-rate `latest`
+  messages are still dropped.
+- Transient-local topics did not reach a late subscriber after the
+  receiving bridge restarted, or when the value was published before the
+  link first came up. The last `depth` envelopes are now sent again to a
+  peer whose link comes up, with their run and sequence numbers unchanged,
+  so a receiver that has them drops them as repeats.
+- The status topic and the engine check ran on the system clock and stopped
+  for an hour when the wall clock went back an hour. They now run on the
+  steady clock.
+- Reliable messages with `ttl_ms` were dropped by a receiver whose clock is
+  ahead of the sender's by more than `ttl_ms` (the SDK judges expiry by the
+  receiver's clock). Bridges now exchange a small clock beacon, estimate
+  each peer's clock offset, and move the expiry by how far the peer is
+  ahead. After this machine's own clock is stepped, the estimate follows at
+  once instead of at the peer's next message (one ack in 20 was lost to
+  that in CI).
+- A peer sending the wrong message type logged one warning per message (50
+  lines a second at 50 Hz). Now one line per peer and topic a minute, with
+  the count since the last line.
 - A configuration file with a key that is not a name (for example `1:`,
   `2.5:` or `null:` next to ordinary keys, which YAML allows) crashed the
   loader with a `TypeError` traceback instead of a `configuration error`
@@ -23,11 +55,44 @@ semantic versioning.
 
 ### Added
 
-- `test/unit/test_fuzz.py`: seeded generated and mutated input (tens of
-  thousands of cases per run) for the envelope decoder, the core's inbound
-  path from known and unknown senders, the configuration loader (structures
-  and raw YAML text), the parameter file reader, and bounds on the rate,
-  queue, ordering and echo rules under random traffic and a jumping clock.
+- `bridge.startup_hold_s` (see above).
+- Status: `in_held_for_rate`, `in_held_for_subscribers` and `in_held_now`
+  per topic; `replayed_on_link_up`, `ttl_moved_for_peer_clock`,
+  `expired_undelivered` and `failed_undelivered` per topic;
+  `clock_offset_ms` per peer; `sdk_pending_acks` and `sdk_retry_queue` in
+  `mesh`; `clock_beacons_sent` and `clock_beacons_received` in `inbound`.
+- Topic names under `/_opros2` are reserved for the bridge (the clock
+  beacon) and refused in configurations.
+- `test/netem`: two and three machines, each a Linux network namespace with
+  its own ROS graph, bridged only over a veth link with `tc netem`: 5, 20
+  and 50 % loss; 300 ms delay with 100 ms jitter, 25 % reordering and 10 %
+  duplication; 30 s outages (silent and interface down); SIGKILL and
+  restart of each side mid-traffic; transient-local data across restarts;
+  a 60 s clock skew and a clock that jumps back an hour; three graphs;
+  images and point clouds up to and past the size limit over a 2 Mbit/s
+  link; 50 topics, 20000-message floods, and 20 local publishers and 20
+  local subscribers on one topic; QoS profiles; a hostile
+  client on the listen port, with and without the firewall rule from the
+  README; a 3-minute soak on every pull request. RSS and queue sizes are
+  sampled throughout and bounded.
+- `test/crossdistro`: a Humble robot and a Jazzy operator station, each in
+  its own container, bridged over the peer stream.
+- `test/unit/test_fuzz.py` and `test/sdk/test_fuzz_over_sdk.py`: seeded
+  generated and mutated input (tens of thousands of cases per run) for the
+  envelope decoder, the core's inbound path, the configuration loader and
+  the parameter file reader, and mutated content from a listed peer through
+  a real SDK link.
+- `.github/workflows/soak.yml`: the long soak (25 minutes by default) and
+  the fuzz tests at 20 times the case count, weekly and on demand.
+
+### Known issues
+
+- Anyone who can reach the listen port can stall the bridge by sending
+  large first frames: the SDK verifies an unauthenticated first frame of up
+  to 1 MiB on its event loop, about 1.3 s of CPU per 1 MiB frame. Poses
+  fell from 10 Hz to about 1 Hz during such an attack in CI. Accept the port
+  only from your peers' addresses (README, Security model); CI tests that
+  this keeps the attack out. Reported to the SDK team (docs/SDK-ASKS.md).
 
 ## [0.1.1] - 2026-12-26
 

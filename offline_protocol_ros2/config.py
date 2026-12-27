@@ -27,6 +27,9 @@ RELIABILITIES = ("reliable", "best_effort")
 DURABILITIES = ("volatile", "transient_local")
 LINK_LOSS_ACTIONS = ("none", "publish_zero")
 
+#: Topic names under this prefix are the adapter's own (the clock beacon).
+RESERVED_PREFIX = "/_opros2"
+
 _TOPIC_RE = re.compile(r"^/[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*$")
 _NAMESPACE_RE = re.compile(r"^(/[A-Za-z_][A-Za-z0-9_]*)+$")
 _TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*/msg/[A-Z][A-Za-z0-9]*$")
@@ -111,6 +114,9 @@ class BridgeConfig:
     link_check_period_s: float = 0.5
     max_pending_per_peer: int = 64
     max_pending_global: int = 1024
+    #: Seconds after start during which inbound ``reliable`` messages wait
+    #: for the local publisher to have a subscriber (0 = off).
+    startup_hold_s: float = 5.0
     transport: TransportConfig = field(default_factory=TransportConfig)
     peers: List[PeerConfig] = field(default_factory=list)
     topics: List[TopicConfig] = field(default_factory=list)
@@ -220,6 +226,10 @@ def _parse_peer(raw: Any, path: str) -> PeerConfig:
     return peer
 
 
+def _reserved(name: str) -> bool:
+    return name == RESERVED_PREFIX or name.startswith(RESERVED_PREFIX + "/")
+
+
 def _parse_topic(raw: Any, path: str) -> TopicConfig:
     keys = (
         "topic", "type", "direction", "peers", "remap", "delivery", "max_rate_hz",
@@ -229,6 +239,7 @@ def _parse_topic(raw: Any, path: str) -> TopicConfig:
     raw = _take(raw, path, keys)
     topic = _str(raw.get("topic"), f"{path}.topic")
     _expect(bool(_TOPIC_RE.match(topic)), f"{path}.topic", "must be an absolute ROS topic name")
+    _expect(not _reserved(topic), f"{path}.topic", f"names under {RESERVED_PREFIX} are reserved")
     msg_type = _str(raw.get("type"), f"{path}.type")
     _expect(
         bool(_TYPE_RE.match(msg_type)), f"{path}.type", "must look like geometry_msgs/msg/Twist"
@@ -315,7 +326,7 @@ def parse_config(data: Any) -> BridgeConfig:
         (
             "name", "state_dir", "store_key_env", "app_label", "status_topic",
             "status_period_s", "link_check_period_s", "max_pending_per_peer",
-            "max_pending_global",
+            "max_pending_global", "startup_hold_s",
         ),
     )
     name = _str(b.get("name"), "bridge.name")
@@ -339,6 +350,8 @@ def parse_config(data: Any) -> BridgeConfig:
         cfg.max_pending_per_peer = _int(b["max_pending_per_peer"], "bridge.max_pending_per_peer", 1, 10_000)
     if "max_pending_global" in b:
         cfg.max_pending_global = _int(b["max_pending_global"], "bridge.max_pending_global", 1, 100_000)
+    if "startup_hold_s" in b:
+        cfg.startup_hold_s = _num(b["startup_hold_s"], "bridge.startup_hold_s", 0, 60)
 
     tr = _take(root.get("transport") or {}, "transport", ("lan", "ble", "relay_url"))
     if "lan" in tr:

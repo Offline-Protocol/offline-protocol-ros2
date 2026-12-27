@@ -76,7 +76,10 @@ Look at the sender's `topics.<topic>` counters, then the receiver's.
 | `in_unencrypted` (and `mesh.unencrypted_dropped`) | The SDK delivered a message it reports as not encrypted | Should not happen between two bridges; check both run SDK 0.36.0 with the bridge's own configuration |
 | `in_stale` | A `latest` message older than one already published | Normal after reordering; no action |
 | `in_invalid_payload` | The bytes do not deserialize as the type | The sender's message definition differs (different package version) |
-| Receiver `published` grows but your node sees nothing | Local QoS or discovery | Check `ros2 topic info -v` on the receiving side. After a bridge restart a new publisher must be discovered again; use `qos.durability: transient_local` on inbound `reliable` topics so late subscribers get the last messages |
+| Receiver `published` grows but your node sees nothing | Local QoS or discovery | Check `ros2 topic info -v` on the receiving side. After a bridge restart its publishers must be discovered again: `reliable` messages wait up to `bridge.startup_hold_s` (5 s) for a subscriber (`in_held_for_subscribers`). If your node takes longer to appear, raise it, or use `qos.durability: transient_local` on inbound `reliable` topics so late subscribers get the last messages |
+| `expired_undelivered` | The SDK gave up on `reliable` messages after `ttl_ms` | The link was down longer than `ttl_ms`, or the peer's clock is far ahead (see `peers[].clock_offset_ms`); raise `ttl_ms` or sync clocks |
+| `failed_undelivered` | The SDK gave up for another reason, usually its outbox being full | The topic offers more `reliable` messages than the link drains (on loopback the SDK carried about 40 to 80 a second to one peer). Lower `max_rate_hz` or send fewer, larger messages |
+| `in_held_now` stays above 0 | `reliable` messages are waiting for this bridge's rate limit after a backlog | Normal for a few seconds after an outage. If it stays, the sender is faster than this bridge's `max_rate_hz`; align them |
 
 ## The robot keeps moving when the operator disconnects
 
@@ -99,6 +102,30 @@ counts them. Always keep a command timeout in your base controller as well.
 gaps longer than `stale_after_ms`. Check the sender's `out_replaced_latest`
 and the receiver's `in_rate` and `in_stale`; lower the command rate to what
 the link carries, or raise `stale_after_ms` to a few times the real gap.
+
+## Reliable messages arrive out of order
+
+Expected after loss, an outage or a restart: every message arrives once,
+but the SDK's retries can deliver older ones after newer ones. Put a
+sequence number or a stamp in the message if the consumer needs order.
+`latest` topics never go backwards.
+
+## The bridge slows to a crawl while nothing seems wrong
+
+Look for connections to the listen port from addresses that are not your
+peers (`ss -tn sport = :7878`). A device that sends large first frames makes
+the SDK spend about 1.3 s of CPU on each 1 MiB frame, and the bridge slows
+to about one message a second while it keeps doing so. Accept the port only
+from your peers' addresses (README, Security model, has the two `iptables`
+rules), or set `listen_host` to an interface that only your peers can reach.
+
+## A peer's clock is far off
+
+`peers[].clock_offset_ms` in the status topic shows how far each peer's
+clock is from this machine's, and the log warns once a minute when it is
+more than 2 s. The bridge moves the expiry of `reliable` messages by how far
+the peer is ahead (`ttl_moved_for_peer_clock`), so they are not dropped on
+arrival, but sync the clocks (chrony between the machines, or GPS time).
 
 ## The bridge exits with `the Offline Protocol engine stopped`
 

@@ -139,3 +139,63 @@ receiver can order runs.
 **Ask:** include a monotonic per-identity session or run number in the
 `message_received` event (or document the ordering of persisted messages
 relative to new ones), so applications do not each need their own counter.
+
+## 10. A small ceiling on the first frame of a peer stream
+
+**Need:** a device on the LAN that is not a peer must not be able to slow
+the bridge.
+
+**Today:** `PeerStreamManager._run_stream` accepts a first frame (the
+identity preamble) of up to `MAX_FRAME_BYTES` (1 MiB) from any connection,
+reads it, and calls `verify_identity_assertion(list(body))` on the event
+loop. Measured on an Apple M-series laptop with 0.36.0: 2.6 ms for a 96-byte
+random body, 82 ms for 64 KiB, 1.3 s for 1 MiB. Building the list takes
+2 ms of that; the rest is the verifier call, which takes the body as a list
+of integers across UniFFI. In CI, a client sending
+complete 64 KiB to 1 MiB first frames from addresses that are not peers cut
+the bridge's 10 Hz pose stream to about 1 Hz for as long as it ran
+(`test/netem/test_netem_load.py::test_large_unauthenticated_preambles_stall_the_bridge`,
+an expected failure until this is fixed). The same SDK loop carries every
+other message, so all traffic slows. Garbage, malformed short frames, idle
+connections and connection churn were handled without effect.
+
+**What the adapter does:** documents a firewall rule that accepts the port only
+from peers' addresses, and tests that it keeps the attack out.
+
+**Ask:** refuse a first frame above a small ceiling (a few KiB covers any
+identity assertion) before reading its body, pass `bytes` rather than a
+list to the verifier, and run verification off the event loop.
+
+## 11. Outbox capacity and throughput of reliable sends
+
+**Need:** know how many `reliable` messages a second one peer can take, and
+what happens beyond that.
+
+**Today:** on loopback, two engines carried about 40 to 80 reliable
+messages a second (paced sends, measured with this repository's MeshLink).
+Sends faster than that for a few seconds back up in the outbox; once it is
+full the SDK reports `message_failed` with `Outbox capacity exceeded`. In
+one measurement, 800 messages offered at about 90 a second gave 754
+delivered, 46 failed, and delivery slowed to about 11 a second while the
+outbox was full. The outbox size is not in `ProtocolConfig`, not in the
+status the SDK exposes (`get_pending_ack_count()` stayed near 0 throughout),
+and not documented.
+
+**Ask:** document the outbox size and expected throughput per transport,
+expose the outbox depth as a metric, and make the overflow behaviour (drop
+oldest or refuse new) configurable like `overflow_policy` is for the pending
+store.
+
+## 12. Ordering of reliable messages after loss or a restart
+
+**Need:** know whether a consumer can rely on send order.
+
+**Today:** with a clean link reliable messages to one peer arrived in send
+order in every test. Under 5 to 50 % loss, after a 30 s outage and across
+restarts, CI counted tens to hundreds of messages arriving after a newer
+one (every message still arrived exactly once). Ask 5 asks for the ordering
+guarantee to be documented; these measurements show it is not total order
+under retries.
+
+**Ask:** as in 5, plus, if ordering is not offered, say so in the
+`send_message` documentation.
