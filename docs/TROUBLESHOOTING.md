@@ -103,6 +103,16 @@ gaps longer than `stale_after_ms`. Check the sender's `out_replaced_latest`
 and the receiver's `in_rate` and `in_stale`; lower the command rate to what
 the link carries, or raise `stale_after_ms` to a few times the real gap.
 
+## `sending to ... failed` in the log
+
+The SDK refused to take a message. With `(the file system of the state
+directory ... is full)` the disk is full: the SDK cannot write its store
+and reports it as `EncryptFailed: ... Malformed plaintext`. Free space on
+that file system; the bridge keeps the refused `reliable` messages
+(`send_failed_waiting` per topic) and sends them once the SDK accepts them,
+without a restart. `latest` messages are not kept. Give the state directory
+a file system that does not fill with logs or recordings.
+
 ## Reliable messages arrive out of order
 
 Expected after loss, an outage or a restart: every message arrives once,

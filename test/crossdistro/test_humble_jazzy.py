@@ -230,12 +230,19 @@ def test_a_humble_robot_and_a_jazzy_operator_station(boxes):
     robot.probe.cmd("pub", topic="/scan", type=SCAN, count=20, rate_hz=5, size=1440, tag="s")
     robot.probe.cmd("pub", topic="/camera", type=IMAGE, count=10, rate_hz=2, size=100000, tag="i")
     robot.probe.cmd("pub", topic="/secret", type=STR, count=20, rate_hz=10, tag="x")
-    op.probe.cmd("pub", topic="/cmd_vel", type=TWIST, count=50, rate_hz=10, start=1)
 
     want = [f"c:{i}" for i in range(50)]
     until(lambda: set(want) <= set(op.probe.keys("/robot/chatter")), 60, "50 strings from Humble on Jazzy", dump)
     until(lambda: len(op.probe.keys("/robot/camera")) >= 3, 60, "images from Humble on Jazzy", dump)
-    until(lambda: len([k for k in robot.probe.keys("/cmd_vel") if k != "ZERO"]) >= 25, 60,
+    until(lambda: robot.probe.cmd("job", job="/camera:i").get("done"), 60, "the images published", dump)
+    time.sleep(1)
+    # The commands go after the images: while a 100 KB image is being
+    # received, the operator's SDK sends nothing else, so with both at
+    # once how many 10 Hz commands get through depends on the runner's
+    # speed (26 and 9 of 50 in two CI runs). That effect is measured on its
+    # own in test/netem/test_netem_load.py::test_commands_while_large_messages_arrive.
+    op.probe.cmd("pub", topic="/cmd_vel", type=TWIST, count=50, rate_hz=10, start=1)
+    until(lambda: len([k for k in robot.probe.keys("/cmd_vel") if k != "ZERO"]) >= 40, 60,
           "Twists from Jazzy on Humble", dump)
     time.sleep(3)
     chatter = op.probe.keys("/robot/chatter")
@@ -253,7 +260,10 @@ def test_a_humble_robot_and_a_jazzy_operator_station(boxes):
     # The graphs cannot see each other: the Jazzy graph has no /chatter at all.
     assert op.probe.cmd("count", topic="/chatter")["publishers"] == 0
     assert robot.probe.cmd("count", topic="/robot/chatter")["subscribers"] == 0
+    rs, os_ = robot.status(), op.status()
     print("\nCROSSDISTRO " + json.dumps({
         "chatter": len(chatter), "poses": len(poses), "scans": len(scans["keys"]),
         "images": len(images["keys"]), "cmd_vel": len(cmds),
-        "robot": robot.distro, "operator": op.distro}, sort_keys=True))
+        "robot": robot.distro, "operator": op.distro,
+        "robot_topics": rs.get("topics"), "operator_topics": os_.get("topics"),
+        "robot_mesh": rs.get("mesh"), "operator_mesh": os_.get("mesh")}, sort_keys=True))

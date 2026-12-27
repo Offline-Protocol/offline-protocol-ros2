@@ -52,10 +52,28 @@ skew, hostile clients, fuzzing and a soak. Private release.
   the rest as `out_dropped_queue_full`.
 - A rate limiter whose clock went backwards stayed empty until the clock
   caught up with its old reading.
+- Reliable messages the SDK refused to send were dropped. With the state
+  directory on a full disk the SDK refuses some or all sends, and 33 to 100
+  of 100 reliable events were lost for good in CI even after the disk had
+  space again. They are now kept per topic, in order, bounded by
+  `queue_depth` (at least 64) and `ttl_ms`, and tried again every second.
+- Failed sends were logged at debug level only, so a bridge whose store
+  could not be written said nothing while nothing reached its peer. The
+  first failure is now a warning with the SDK's message, then one a minute
+  with a count; when the state directory's file system is full the
+  warning says so (the SDK reports it as `EncryptFailed: ... Malformed
+  plaintext`). The last error is in the status as
+  `mesh.last_send_error`.
+- A missing or unreadable configuration file made the node exit with code
+  1 and a bare `FileNotFoundError` when started with `ros2 run` (as the
+  systemd unit does); it is now a configuration error (code 2, `cannot
+  read <path>`), like every other.
 
 ### Added
 
 - `bridge.startup_hold_s` (see above).
+- Status: `send_failed_kept`, `send_failed_waiting`, `resent` and
+  `send_failed_dropped` per `reliable` topic, and `mesh.last_send_error`.
 - Status: `in_held_for_rate`, `in_held_for_subscribers` and `in_held_now`
   per topic; `replayed_on_link_up`, `ttl_moved_for_peer_clock`,
   `expired_undelivered` and `failed_undelivered` per topic;
@@ -74,7 +92,11 @@ skew, hostile clients, fuzzing and a soak. Private release.
   local subscribers on one topic; QoS profiles; a hostile
   client on the listen port, with and without the firewall rule from the
   README; a 3-minute soak on every pull request. RSS and queue sizes are
-  sampled throughout and bounded.
+  sampled throughout and bounded. `test/netem/test_netem_faults.py`: bad
+  configurations, unset and wrong store keys, a busy listen port, a
+  read-only and a full state directory, each ending the node within a
+  second with the documented exit code and a message naming the problem,
+  and a state disk that fills up while the bridge runs.
 - `test/crossdistro`: a Humble robot and a Jazzy operator station, each in
   its own container, bridged over the peer stream.
 - `test/unit/test_fuzz.py` and `test/sdk/test_fuzz_over_sdk.py`: seeded
@@ -87,6 +109,10 @@ skew, hostile clients, fuzzing and a soak. Private release.
 
 ### Known issues
 
+- While a large message is being received, the SDK sends nothing else from
+  that bridge (about 175 ms for 100 KB on an Apple M-series laptop, longer
+  on CI runners), so commands sent at the same time are delayed or
+  replaced. Measured in CI and in docs/SDK-ASKS.md (ask 14).
 - Anyone who can reach the listen port can stall the bridge by sending
   large first frames: the SDK verifies an unauthenticated first frame of up
   to 1 MiB on its event loop, about 1.3 s of CPU per 1 MiB frame. Poses

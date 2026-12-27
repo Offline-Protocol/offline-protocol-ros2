@@ -324,6 +324,8 @@ second signal. Keep the base controller's own command timeout too.
 | Wrong store key for an existing state directory | The SDK refuses to open the store; the node exits with code 1 instead of starting with a new identity |
 | Message type not installed | The node exits with code 2 naming the topic and type; the launch files catch it before starting the node |
 | State directory missing or not writable (`identity`) | Exits with code 2, says which directory and prints the `install -d` command to create it |
+| State directory fills up while running | The SDK refuses some or all sends. Refused `reliable` messages are kept (in order, bounded by `queue_depth` and `ttl_ms`) and tried every second; `latest` ones are dropped and counted. The log warns once a minute that the state directory is full. Once there is space, the kept messages go and the link carries on without a restart (CI: `test_the_state_disk_filling_up_while_the_bridge_runs`) |
+| State directory full or read-only at start, listen port in use | The node exits with code 1 within a second, with the SDK's message naming the file or port |
 | Peer unreachable | See Link state; nothing grows without bound |
 | Peer returns with a backlog, or this bridge restarts with one waiting | `reliable` messages wait and are published at the receiving rate, after a local subscriber has matched (see Waiting before publishing) |
 | A peer's clock, or ours, is far off or is stepped | Expiry of `reliable` messages is corrected (see Peer clocks and expiry); `latest` topics and `reliable` topics without `ttl_ms` do not depend on clocks |

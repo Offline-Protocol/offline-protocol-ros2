@@ -127,6 +127,71 @@ def test_large_messages_up_to_and_past_the_size_limit_over_a_slow_link():
                rss_kb={m.name: [base[m.name], watch.peak_kb(m.name)] for m in net.machines})
 
 
+TWIST = "geometry_msgs/msg/Twist"
+
+
+def command_numbers(sent_times, got, start):
+    """Delivered fraction, latencies and the longest gap of Twist commands
+    numbered from ``start``."""
+    first = {}
+    for k, t in zip(got["keys"], got["times"]):
+        if k != "ZERO":
+            first.setdefault(int(k), t)
+    lat = sorted((first[start + i] - t) * 1000 for i, t in enumerate(sent_times) if start + i in first)
+    arrivals = sorted(first.values())
+    gaps = [b - a for a, b in zip(arrivals, arrivals[1:])]
+    if not lat:
+        return {"delivered": 0}
+    return {"delivered": len(lat), "offered": len(sent_times), "p50_ms": round(lat[len(lat) // 2]),
+            "p95_ms": round(lat[max(0, int(len(lat) * 0.95) - 1)]), "max_ms": round(lat[-1]),
+            "max_gap_ms": round(max(gaps) * 1000) if gaps else None}
+
+
+def test_commands_while_large_messages_arrive():
+    """The SDK handles a received message on its event loop, which also
+    sends: a large message keeps every other message of that bridge waiting
+    (about 175 ms for 100 KB on an Apple M-series laptop with SDK 0.36.0).
+    This measures 10 Hz Twist commands from the operator while 100 KB
+    images arrive from the robot, against the same commands alone, on an
+    unshaped link. It fails only if commands stop altogether."""
+    robot_topics = [
+        {"topic": "/camera", "type": IMAGE, "direction": "out", "delivery": "latest",
+         "max_rate_hz": 5, "max_message_bytes": 190000},
+        {"topic": "/cmd_vel", "type": TWIST, "direction": "in", "max_rate_hz": 50},
+    ]
+    op_topics = [
+        {"topic": "/camera", "type": IMAGE, "direction": "in", "max_rate_hz": 100,
+         "max_message_bytes": 190000},
+        {"topic": "/cmd_vel", "type": TWIST, "direction": "out", "delivery": "latest", "max_rate_hz": 50},
+    ]
+    net = pair(robot_topics, op_topics)
+    with net:
+        robot, op = net["robot"], net["operator"]
+        start(net)
+        op.probe.sub("/robot/camera", IMAGE)
+        robot.probe.sub("/cmd_vel", TWIST)
+        robot.probe.wait_subscribers("/camera", IMAGE)
+        op.probe.wait_subscribers("/cmd_vel", TWIST)
+        time.sleep(1)
+        alone = op.probe.wait_job(op.probe.pub("/cmd_vel", TWIST, count=100, rate_hz=10, start=1))
+        time.sleep(2)
+        quiet = command_numbers(alone["times"], robot.probe.got("/cmd_vel"), 1)
+        robot.probe.clear("/cmd_vel")
+        cam = robot.probe.pub("/camera", IMAGE, count=100000, rate_hz=2, size=100000, tag="cam", job="cam")
+        time.sleep(2)
+        busy_job = op.probe.wait_job(op.probe.pub("/cmd_vel", TWIST, count=100, rate_hz=10, start=1001))
+        time.sleep(2)
+        robot.probe.cmd("stop_job", job=cam)
+        busy = command_numbers(busy_job["times"], robot.probe.got("/cmd_vel"), 1001)
+        images = len(op.probe.keys("/robot/camera"))
+        report("commands-while-images", alone=quiet, with_100kb_images_at_2hz=busy, images=images,
+               operator_cmd_vel=op.topic("/cmd_vel"))
+        assert quiet["delivered"] >= 90, quiet
+        assert images >= 10
+        assert busy["delivered"] >= 10, busy
+        assert busy["max_gap_ms"] is not None and busy["max_gap_ms"] < 3000, busy
+
+
 def test_many_topics_floods_and_many_local_clients():
     n_topics = 50
     robot_topics = [{"topic": f"/t{i:02d}", "type": INT, "direction": "out", "delivery": "latest",

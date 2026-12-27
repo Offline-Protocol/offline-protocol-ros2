@@ -28,6 +28,9 @@ from .config import BridgeConfig
 
 log = logging.getLogger("offline_protocol_ros2.mesh")
 
+#: Send failures are logged at most this often (the first one at once).
+SEND_ERROR_LOG_PERIOD_S = 60.0
+
 _PRIORITY_NAMES = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH", "critical": "CRITICAL"}
 
 
@@ -151,6 +154,10 @@ class MeshLink:
             "unencrypted_dropped": 0,
             "expired": 0,
         }
+        #: The SDK's message for the last failed send, for the status topic.
+        self.last_send_error: Optional[str] = None
+        self._send_error_logged_at: Optional[float] = None
+        self._send_errors_since_log = 0
         #: Called on the mesh thread as ``on_failed(topic, address, expired)``
         #: when the SDK gives up on a reliable message (set by the core).
         self.on_failed: Optional[Callable[[Optional[str], str, bool], None]] = None
@@ -436,5 +443,35 @@ class MeshLink:
             return True
         except Exception as exc:
             self.stats["send_errors"] += 1
-            log.debug("send to %s failed: %s", address, exc)
+            self._send_failed(address, exc)
             return False
+
+    def _store_problem(self) -> Optional[str]:
+        path = self.cfg.state_dir
+        try:
+            st = os.statvfs(path)
+            if st.f_bavail * st.f_frsize < 64 * 1024:
+                return f"the file system of the state directory {path} is full"
+            if not os.access(path, os.W_OK):
+                return f"the state directory {path} is not writable"
+        except (OSError, AttributeError):
+            pass
+        return None
+
+    def _send_failed(self, address: str, exc: BaseException) -> None:
+        # A failing store (a full or read-only disk) makes every send fail
+        # while the process stays up: say so, but not once per message.
+        text = f"{type(exc).__name__}: {exc}".strip()[:300]
+        self._send_errors_since_log += 1
+        now = time.monotonic()
+        if self._send_error_logged_at is None or now - self._send_error_logged_at >= SEND_ERROR_LOG_PERIOD_S:
+            problem = self._store_problem()
+            if problem:
+                # The SDK reports a store it cannot write as an encryption
+                # failure; name the likely cause.
+                text = f"{text} ({problem})"
+            self.last_send_error = text
+            log.warning("sending to %s failed: %s (%d failed since the last report)",
+                        address, text, self._send_errors_since_log)
+            self._send_error_logged_at = now
+            self._send_errors_since_log = 0
