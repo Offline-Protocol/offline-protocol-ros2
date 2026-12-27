@@ -116,8 +116,9 @@ class BridgeCore:
         self._held_bytes: Dict[Tuple[str, str], int] = {}
         self.topic_stats: Dict[str, Dict[str, int]] = {}
         #: Reliable envelopes the SDK refused (for example, its store is on
-        #: a full disk), per topic, oldest first: (peer, text, give up at).
-        self._resend: Dict[str, Deque[Tuple[PeerConfig, str, Optional[float]]]] = {}
+        #: a full disk), per (topic, peer address), oldest first:
+        #: (peer, text, give up at, [counted in out_sent]).
+        self._resend: Dict[Tuple[str, str], Deque[Tuple[PeerConfig, str, Optional[float], List[bool]]]] = {}
         self._resend_at = 0.0
         self.stats: Dict[str, int] = {}
         now = clock()
@@ -235,21 +236,23 @@ class BridgeCore:
                     if retained is not None:
                         retained.append(text)
                     sent_any = False
+                    counted = [False]
                     for peer in peers:
-                        kept = self._resend.get(topic)
+                        kept = self._resend.get((topic, peer.address))
                         if kept:
                             # Behind messages the SDK refused, in order.
-                            self._keep(tcfg, peer, text, now)
+                            self._keep(tcfg, peer, text, now, counted)
                             continue
                         ok = self._send(peer, tcfg, text)
                         if ok:
                             sent_any = True
                             _inc(self.topic_stats[topic], "sent")
                         elif tcfg.delivery == "reliable":
-                            self._keep(tcfg, peer, text, now)
+                            self._keep(tcfg, peer, text, now, counted)
                         else:
                             _inc(self.topic_stats[topic], "not_sent_no_link_or_error")
                     if sent_any:
+                        counted[0] = True
                         out.mark_sent(1)
             if wait >= 0 and (next_wait < 0 or wait < next_wait):
                 next_wait = wait
@@ -265,13 +268,13 @@ class BridgeCore:
                 self._timer_at = due
             self.mesh.call_later(max(next_wait, 0.001), self._flush)
 
-    def _keep(self, tcfg: TopicConfig, peer: PeerConfig, text: str, now: float) -> None:
+    def _keep(self, tcfg: TopicConfig, peer: PeerConfig, text: str, now: float, counted: List[bool]) -> None:
         """Keeps a reliable envelope the SDK refused, to try again."""
         if not any(self._resend.values()):
             self._resend_at = now + RESEND_PERIOD_S
-        kept = self._resend.setdefault(tcfg.topic, deque())
+        kept = self._resend.setdefault((tcfg.topic, peer.address), deque())
         give_up = now + tcfg.ttl_ms / 1000.0 if tcfg.ttl_ms > 0 else None
-        kept.append((peer, text, give_up))
+        kept.append((peer, text, give_up, counted))
         stats = self.topic_stats[tcfg.topic]
         _inc(stats, "send_failed_kept")
         while len(kept) > max(tcfg.queue_depth, RESEND_MIN_KEEP if tcfg.queue_depth == 0 else 0):
@@ -289,13 +292,13 @@ class BridgeCore:
             return self._resend_at - now
         self._resend_at = now + RESEND_PERIOD_S
         left = False
-        for topic, kept in self._resend.items():
+        for (topic, _), kept in self._resend.items():
             if not kept:
                 continue
             tcfg = self._out_cfg[topic]
             stats = self.topic_stats[topic]
             while kept:
-                peer, text, give_up = kept[0]
+                peer, text, give_up, counted = kept[0]
                 if give_up is not None and now >= give_up:
                     kept.popleft()
                     _inc(stats, "send_failed_dropped")
@@ -305,7 +308,9 @@ class BridgeCore:
                 kept.popleft()
                 _inc(stats, "resent")
                 _inc(stats, "sent")
-                self.outbound[topic].mark_sent(1)
+                if not counted[0]:
+                    counted[0] = True
+                    self.outbound[topic].mark_sent(1)
             left = left or bool(kept)
         return RESEND_PERIOD_S if left else -1.0
 
@@ -706,7 +711,8 @@ class BridgeCore:
                     merged["out_" + k] = v
                 merged["out_pending"] = out.pending()
                 if out.delivery == "reliable":
-                    merged["send_failed_waiting"] = len(self._resend.get(name, ()))
+                    merged["send_failed_waiting"] = sum(
+                        len(kept) for (t, _), kept in self._resend.items() if t == name)
             topics[name] = merged
         peers: List[Dict[str, object]] = []
         for p in self.cfg.peers:

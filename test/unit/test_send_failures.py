@@ -16,6 +16,7 @@ from offline_protocol_ros2.core import BridgeCore
 from offline_protocol_ros2.envelope import decode
 
 A = "off1q9c86j2ltxduygvwp89kg26wpxv5rrhc45n53kcl"
+B = "off1qyv9uvunwft55mdmlgh9c0j7qerw3sh22s4c3j4f"
 
 
 class Link:
@@ -33,6 +34,7 @@ class Mesh:
         self.sent = []
         self.attempts = 0
         self.ok = True
+        self.refuse = set()
         self.now = lambda: 0.0
 
     def start(self):
@@ -51,10 +53,10 @@ class Mesh:
 
     def send(self, address, text, *, delivery, priority, ttl_ms, topic=None):
         self.attempts += 1
-        if not self.ok:
+        if not self.ok or address in self.refuse:
             return False
         env = decode(text)
-        self.sent.append((topic, env.data.decode()))
+        self.sent.append((topic, env.data.decode(), address))
         return True
 
     def run_due(self):
@@ -79,8 +81,10 @@ CFG = {
 
 
 class World:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, extra_peer=False):
         c = copy.deepcopy(CFG)
+        if extra_peer:
+            c["peers"].append({"name": "op2", "address": B})
         c["bridge"]["state_dir"] = str(tmp_path)
         self.mono = 100.0
         self.core = BridgeCore(parse_config(c), publish=lambda *a: None, mesh_factory=Mesh,
@@ -101,8 +105,8 @@ class World:
     def stats(self, topic):
         return self.core.status()["topics"][topic]
 
-    def sent(self, topic):
-        return [d for t, d in self.mesh.sent if t == topic]
+    def sent(self, topic, to=None):
+        return [d for t, d, a in self.mesh.sent if t == topic and (to is None or a == to)]
 
 
 def test_refused_reliable_messages_are_kept_and_sent_in_order_once_the_sdk_accepts_them(tmp_path):
@@ -167,3 +171,20 @@ def test_latest_messages_are_not_kept(tmp_path):
     w.mesh.ok = True
     w.advance(2.0)
     assert w.sent("/pose") == []
+
+
+def test_one_peer_refusing_does_not_hold_up_the_others(tmp_path):
+    w = World(tmp_path, extra_peer=True)
+    w.mesh.refuse = {A}
+    for i in range(5):
+        w.local("/events", f"e{i}")
+        w.advance(0.01, step=0.01)
+    assert w.sent("/events", to=B) == [f"e{i}" for i in range(5)]
+    assert w.sent("/events", to=A) == []
+    assert w.stats("/events")["send_failed_waiting"] == 5
+    w.mesh.refuse = set()
+    w.advance(1.5)
+    assert w.sent("/events", to=A) == [f"e{i}" for i in range(5)]
+    assert w.sent("/events", to=B) == [f"e{i}" for i in range(5)]
+    # Each message once in out_sent, however many peers it went to.
+    assert w.stats("/events")["out_sent"] == 5
