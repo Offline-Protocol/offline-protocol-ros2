@@ -116,9 +116,14 @@ def test_large_messages_up_to_and_past_the_size_limit_over_a_slow_link():
         assert pend <= 1
         for m in net.machines:
             assert watch.peak_kb(m.name) - base[m.name] < RSS_GROWTH_KB, (m.name, base, watch.peak_kb(m.name))
-        cam_bytes = len(cams["keys"]) * 150000
+        # Goodput over the shaped link: payload bytes of the images and
+        # clouds that arrived, over the time from the first publish to the
+        # last arrival (probe times are on the same monotonic clock).
+        payload = len(cams["keys"]) * 150000 + len(clouds["keys"]) * 120000
+        last = max(cams["times"] + clouds["times"])
         report("large-messages-2mbit", images=len(cams["keys"]), image_offered=100, clouds=len(clouds["keys"]),
-               elapsed_s=round(elapsed, 1), image_goodput_kbit_s=round(cam_bytes * 8 / 1000 / elapsed),
+               publish_s=round(elapsed, 1), delivery_s=round(last - t0, 1),
+               goodput_kbit_s=round(payload * 8 / 1000 / max(0.1, last - t0)),
                rss_kb={m.name: [base[m.name], watch.peak_kb(m.name)] for m in net.machines})
 
 

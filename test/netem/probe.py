@@ -216,6 +216,12 @@ class Probe:
             self.got.pop(c.get("name") or c["topic"], None)
         return {}
 
+    def cmd_clear_status(self, c):
+        """Forgets the last status, so the next one comes from a bridge
+        started after this call."""
+        self.status = {}
+        return {}
+
     def cmd_status(self, c):
         return {"status": self.status}
 

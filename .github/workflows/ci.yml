@@ -189,10 +189,40 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
 
+  crossdistro:
+    name: Humble robot to Jazzy operator station (two containers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the Humble and Jazzy images
+        run: |
+          for d in humble jazzy; do
+            docker build -f docker/Dockerfile --build-arg ROS_DISTRO=$d \
+              --build-arg SDK_VERSION=${SDK_VERSION} -t opros2:$d .
+          done
+      - name: Bridge a Humble graph and a Jazzy graph, each in its own container
+        run: |
+          pip install pytest pyyaml
+          OPROS2_CROSSDISTRO=1 TEST_ARTIFACTS=artifacts python -m pytest -v -s -rA test/crossdistro 2>&1 | tee crossdistro.log
+          exit ${PIPESTATUS[0]}
+      - name: Measured numbers
+        if: always()
+        run: grep -h '^CROSSDISTRO ' crossdistro.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crossdistro
+          path: artifacts/
+          if-no-files-found: ignore
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit, ros, netem]
+    needs: [unit, ros, netem, crossdistro]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

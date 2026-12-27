@@ -226,6 +226,7 @@ class Machine:
         self.probe: Optional[Probe] = None
         self.faketime_file: Optional[str] = None
         self.starts = 0
+        self._old_boot: Optional[str] = None
         self._setup_namespace()
         self.address = identity_address(self.cfg, os.path.join(net.tmp, f"{name}-id.yaml"), self.env())
 
@@ -275,6 +276,16 @@ class Machine:
 
     def start_bridge(self) -> None:
         assert self.proc is None or self.proc.poll() is not None
+        # Until the new bridge publishes its own status, the probe still
+        # holds the last one of the previous run (which may say link_up).
+        # Forget it, and ignore any status that still carries that run's id,
+        # so "linked" after a restart means the new run is linked.
+        if self.probe is not None:
+            try:
+                self._old_boot = self.probe.status().get("boot")
+                self.probe.cmd("clear_status")
+            except Exception:
+                pass
         self.write_config()
         cmd = ["ip", "netns", "exec", self.ns]
         if self.faketime_file:
@@ -357,7 +368,10 @@ class Machine:
     # -- status ---------------------------------------------------------------
 
     def status(self) -> Dict[str, Any]:
-        return self.probe.status() if self.probe else {}
+        st = self.probe.status() if self.probe else {}
+        if self._old_boot is not None and st.get("boot") == self._old_boot:
+            return {}
+        return st
 
     def peer_up(self, name: str) -> bool:
         for p in self.status().get("peers") or []:

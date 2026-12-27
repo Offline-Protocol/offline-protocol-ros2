@@ -57,6 +57,7 @@ file is not respawned forever.
 | `link_check_period_s` | number | `0.5` | How often link state is checked, 0.05 to 60 |
 | `max_pending_per_peer` | integer | `64` | Most `reliable` messages the SDK holds for one unreachable peer (oldest dropped first) |
 | `max_pending_global` | integer | `1024` | Most `reliable` messages the SDK holds in total |
+| `startup_hold_s` | number | `5.0` | 0 to 60. For this long after start, an inbound `reliable` message waits until its local publisher has at least one subscriber. A restarted bridge gets the SDK's backlog within a second, before DDS has matched its new publishers with your nodes; published then, the backlog would be lost. `0` turns the wait off. Messages that wait count as `in_held_for_subscribers` |
 
 ## `transport`
 
@@ -114,6 +115,8 @@ A list. Only topics listed here cross, in the listed direction.
 | Sender keeps | One message per topic; a newer one replaces an unsent older one | A FIFO of `queue_depth` messages |
 | Link down | Dropped at once and counted | Held by the SDK (bounded) until the peer is back or `ttl_ms` passes |
 | Receiver drops | Anything older than what it already published | Exact repeats only |
+| Over the receiver's rate | Dropped and counted (`in_rate`) | Waits, bounded, and is published at the receiver's rate (`in_held_for_rate`) |
+| Order | Never goes backwards | Every message arrives once, but not always in send order: after loss, an outage or a restart, CI sees messages from the retried backlog arrive after newer ones. Put a sequence number or stamp in the message if order matters |
 | SDK call | `send_message_rich` with `ephemeral=True` | `send_message_rich` with `expires_at_ms` |
 
 ### `qos`
@@ -130,6 +133,13 @@ reliable with depth `queue_depth` for `reliable` topics, and its publisher is
 reliable with depth 10. A best-effort subscription matches both reliable and
 best-effort publishers, and a reliable publisher matches both kinds of
 subscriber. A `qos` block applies to both the subscription and the publisher.
+
+With `durability: transient_local` on an outbound topic the bridge keeps the
+last `depth` messages it sent and sends them again to a peer whose link
+comes up, so a latched value (a map, a mission) reaches a peer that
+restarted or was not linked when it was published. Set the same durability
+on the receiving side, so its publisher keeps the value for late local
+subscribers. CI tests both bridges restarting with latched data.
 
 ## A complete example
 
@@ -185,10 +195,12 @@ Every `status_period_s` the bridge publishes one JSON document on
   "bridge": "robot1",
   "address": "off1q...",
   "boot": "7.5c50628a16e8",
-  "peers": [{"name": "operator", "address": "off1q...", "link_up": true, "connected": true, "session": true}],
+  "peers": [{"name": "operator", "address": "off1q...", "link_up": true, "connected": true, "session": true,
+             "clock_offset_ms": -12}],
   "mesh": {"sent": 120, "send_errors": 0, "no_link_drops": 3, "received": 40, "events_failed": 0,
-           "unknown_sender": 0, "unencrypted_dropped": 0},
-  "inbound": {"in_unlisted_topic": 0, "link_up_events": 1},
+           "unknown_sender": 0, "unencrypted_dropped": 0, "expired": 0,
+           "sdk_pending_acks": 0, "sdk_retry_queue": 0},
+  "inbound": {"in_unlisted_topic": 0, "link_up_events": 1, "clock_beacons_sent": 12, "clock_beacons_received": 12},
   "topics": {
     "/robot1/pose": {"sent": 60, "out_offered": 300, "out_sent": 60, "out_replaced_latest": 240,
                      "out_dropped_oversize": 0, "out_dropped_rate": 0, "out_dropped_queue_full": 0,
@@ -211,3 +223,18 @@ the mesh layer before the bridge's rules (an identity not in `peers`, or a
 message the SDK reports as not encrypted) are counted twice: in `mesh`
 (`unknown_sender`, `unencrypted_dropped`) and in `inbound`
 (`in_unknown_peer`, `in_unencrypted`).
+
+Counters added in 0.1.2:
+
+| Where | Counter | Meaning |
+|---|---|---|
+| `peers[]` | `clock_offset_ms` | How far that peer's wall clock is ahead of ours (negative: behind), from the clock beacons and message stamps; `null` before the first message. Expiry of `reliable` messages is moved by it when the peer is ahead |
+| `mesh` | `sdk_pending_acks`, `sdk_retry_queue` | The SDK's own queue sizes, sampled at each link check |
+| `mesh` | `expired` | Messages the SDK reported as expired undelivered |
+| `inbound` | `clock_beacons_sent`, `clock_beacons_received` | The small beacon each bridge sends a linked peer on link up and every 10 s (topic `/_opros2/clock`, never published to ROS) |
+| topic | `in_held_for_rate` | `reliable` messages that arrived faster than this bridge's `max_rate_hz` (a backlog after an outage) and waited instead of being dropped |
+| topic | `in_held_for_subscribers` | `reliable` messages that waited for a local subscriber after start (`startup_hold_s`) |
+| topic | `in_held_now` | Messages waiting right now |
+| topic | `replayed_on_link_up` | Transient-local envelopes sent again to a peer whose link came up |
+| topic | `ttl_moved_for_peer_clock` | Sends whose expiry was moved because the peer's clock is ahead |
+| topic | `expired_undelivered`, `failed_undelivered` | `reliable` messages the SDK gave up on (expired, or another reason such as its outbox being full) |
