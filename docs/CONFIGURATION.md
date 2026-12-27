@@ -237,4 +237,6 @@ Counters added in 0.1.2:
 | topic | `in_held_now` | Messages waiting right now |
 | topic | `replayed_on_link_up` | Transient-local envelopes sent again to a peer whose link came up |
 | topic | `ttl_moved_for_peer_clock` | Sends whose expiry was moved because the peer's clock is ahead |
+| topic | `send_failed_kept`, `send_failed_waiting`, `resent`, `send_failed_dropped` | `reliable` messages the SDK refused to take (for example, its store is on a full disk): kept to try again every second, kept now, accepted on a later try, and dropped because more than `queue_depth` (at least 64) were kept or their `ttl_ms` passed |
+| `mesh` | `last_send_error` | The SDK's message for the last refused send, with the likely cause when the state directory is full or not writable; `null` if none |
 | topic | `expired_undelivered`, `failed_undelivered` | `reliable` messages the SDK gave up on (expired, or another reason such as its outbox being full) |

@@ -48,3 +48,53 @@ def test_not_started_is_not_failed_and_scheduling_reports_it():
     assert link.failed is False
     assert link.call_soon(lambda: None) is False
     assert link.call_later(0.1, lambda: None) is False
+
+
+def test_send_failures_are_logged_once_a_minute_and_shown_in_the_status(monkeypatch):
+    """Found with the state directory on a full disk: sends failed and
+    nothing reached the peer, and the bridge said nothing at all (send
+    errors were logged at debug only). The SDK's own error for it is
+    "EncryptFailed: ... Malformed plaintext", which does not point at the
+    disk. Now the first failure is a warning with the SDK's message and,
+    when the state directory's file system is full, says so; then one a
+    minute with a count; and the last error is in the status."""
+    from offline_protocol_ros2 import mesh as mesh_module
+
+    lines = []
+
+    class Log:
+        def warning(self, fmt, *args):
+            lines.append(fmt % args)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    monkeypatch.setattr(mesh_module, "log", Log())
+    clock = [1000.0]
+    monkeypatch.setattr(mesh_module.time, "monotonic", lambda: clock[0])
+
+    class Protocol:
+        def send_message_rich(self, *a, **k):
+            raise RuntimeError("EncryptFailed: Failed to encrypt message: Malformed plaintext")
+
+    class Full:
+        f_bavail = 0
+        f_frsize = 4096
+
+    monkeypatch.setattr(mesh_module.os, "statvfs", lambda path: Full())
+
+    class PM:
+        protocol = Protocol()
+
+    link, _, _ = make()
+    link._pm = PM()
+    for _ in range(500):
+        assert link.send(A, "x", delivery="reliable") is False
+        clock[0] += 0.05
+    assert link.stats["send_errors"] == 500
+    assert len(lines) == 1 and "Malformed plaintext" in lines[0], lines
+    assert "the file system of the state directory /tmp/unused is full" in lines[0], lines
+    assert "is full" in link.last_send_error
+    clock[0] += 60
+    link.send(A, "x", delivery="reliable")
+    assert len(lines) == 2 and "500 failed since the last report" in lines[1], lines

@@ -174,10 +174,11 @@ def fill(path):
 
 def test_the_state_disk_filling_up_while_the_bridge_runs():
     """The robot's state directory is on a small file system that fills up
-    while reliable events and latest poses flow. The bridge must either
-    keep running or exit with an error (for launch or systemd to restart
-    it), never hang; once there is space again, a running or restarted
-    bridge links and every event sent from then on arrives once."""
+    while reliable events and latest poses flow. The SDK then refuses some
+    or all sends (its error says "EncryptFailed: ... Malformed plaintext").
+    The bridge must say the disk is full, keep the refused reliable events,
+    and, once there is space, deliver all of them once, without a restart;
+    a restart afterwards keeps the identity and the link."""
     robot_topics = [
         {"topic": "/events", "type": STR, "direction": "out", "delivery": "reliable",
          "max_rate_hz": 50, "queue_depth": 500, "ttl_ms": 600000},
@@ -213,40 +214,78 @@ def test_the_state_disk_filling_up_while_the_bridge_runs():
             wait_keys(op.probe, "/robot/events", {f"E0:{i}" for i in range(20)}, 60, "events before the disk filled", net)
 
             fill(robot.state)
+            t_full = time.monotonic()
             poses_before = len(op.probe.keys("/robot/pose"))
             job = robot.probe.pub("/events", STR, count=100, rate_hz=5, tag="E1")
             robot.probe.wait_job(job, 60)
             time.sleep(5)
             alive_full = robot.alive()
-            poses_full = len(op.probe.keys("/robot/pose")) - poses_before
-            e1 = [k for k in op.probe.keys("/robot/events") if k.startswith("E1:")]
-            out_full = robot.topic("/events")
-            if alive_full:
-                # Still running: it must still be doing its job for latest
-                # traffic, whatever happened to the reliable sends.
-                assert poses_full >= 100, (poses_full, net.dump())
-            else:
-                assert robot.proc.returncode != 0, robot.log_tail()
+            st_full = robot.status()
+            during = {
+                "alive": alive_full,
+                "exit": None if alive_full else robot.proc.returncode,
+                "poses": len(op.probe.keys("/robot/pose")) - poses_before,
+                "reliable_arrived": len([k for k in op.probe.keys("/robot/events") if k.startswith("E1:")]),
+                "robot_link_up": robot.peer_up("operator"),
+                "operator_link_up": op.peer_up("robot"),
+                "mesh": st_full.get("mesh"),
+                "events": robot.topic("/events"),
+                "log": [line for line in robot.log_tail(400).splitlines()
+                        if "WARN" in line or "ERROR" in line][-6:],
+            }
+            report("state-disk-full-during", **during)
 
             os.remove(os.path.join(robot.state, "fill"))
+            t_free = time.monotonic()
+            recovered_alone = None
+            if robot.alive():
+                try:
+                    net.wait_linked(120)
+                    recovered_alone = round(time.monotonic() - t_free, 1)
+                except AssertionError:
+                    recovered_alone = None
             restarted = False
-            if not robot.alive():
+            if recovered_alone is None:
+                robot.stop_bridge()
                 robot.start_bridge()
                 restarted = True
-            net.wait_linked(120)
+                net.wait_linked(120)
             robot.probe.wait_subscribers("/events", STR)
             robot.probe.pub("/events", STR, count=50, rate_hz=10, tag="E2")
             wait_keys(op.probe, "/robot/events", {f"E2:{i}" for i in range(50)}, 120,
                       "events sent after the disk had space again", net)
+            # The events refused while the disk was full were kept and go
+            # once the SDK accepts them again.
+            wait_keys(op.probe, "/robot/events", {f"E1:{i}" for i in range(100)}, 60,
+                      "events sent while the disk was full", net)
+            after = robot.topic("/events")
+            # The store survived: a restart keeps the identity and the link.
+            robot.stop_bridge()
+            robot.start_bridge()
+            net.wait_linked(120)
+            assert robot.status()["address"] == robot.address
+            robot.probe.wait_subscribers("/events", STR)
+            robot.probe.pub("/events", STR, count=20, rate_hz=10, tag="E3")
+            wait_keys(op.probe, "/robot/events", {f"E3:{i}" for i in range(20)}, 120,
+                      "events after a restart that followed the full disk", net)
             keys = op.probe.keys("/robot/events")
-            assert no_duplicates(keys) == []
             robot.probe.cmd("stop_job", job="pose")
-            report("state-disk-full", alive_while_full=alive_full, restarted=restarted,
-                   poses_while_full=poses_full, reliable_sent_while_full=100,
-                   reliable_arrived_while_full=len(e1), robot_events_counters=out_full,
-                   robot_exit=None if alive_full else robot.proc.returncode if robot.proc else None,
-                   log_errors=[line for line in robot.log_tail(200).splitlines()
-                               if "ERROR" in line or "No space" in line][-5:])
+            report("state-disk-full", full_for_s=round(t_free - t_full, 1), recovered_alone_s=recovered_alone,
+                   restarted=restarted, reliable_sent_while_full=100,
+                   kept=after.get("send_failed_kept", 0), resent=after.get("resent", 0),
+                   dropped=after.get("send_failed_dropped", 0))
+            assert no_duplicates(keys) == []
+            assert after.get("send_failed_dropped", 0) == 0, after
+            # It must not fail in silence: if it could not send, it said
+            # why, naming the disk.
+            if (during["mesh"] or {}).get("send_errors"):
+                assert any("is full" in line for line in during["log"]), during
+                assert "is full" in str(during["mesh"].get("last_send_error")), during
+            elif not alive_full:
+                assert during["exit"] != 0, during
+            # Once there is space it recovers without being restarted, or
+            # it had exited and a restart brought it back.
+            assert alive_full is False or recovered_alone is not None, (during, "no recovery without a restart")
         finally:
             for m in net.machines:
                 m.stop_bridge()

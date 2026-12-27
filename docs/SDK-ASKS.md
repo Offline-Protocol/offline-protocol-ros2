@@ -199,3 +199,24 @@ under retries.
 
 **Ask:** as in 5, plus, if ordering is not offered, say so in the
 `send_message` documentation.
+
+## 13. Store write failures reported as what they are
+
+**Need:** a bridge whose state directory fills up must be able to tell
+its operator why nothing is being sent.
+
+**Today:** with the store on a full file system, `send_message_rich`
+raises `EncryptFailed: Failed to encrypt message: encryption operation
+failed: Encryption failed: InternalLibraryError: Error description:
+Malformed plaintext` for some or all sends (Humble and Jazzy CI, SDK
+0.36.0), and nothing says the disk is the cause. At start, the same
+condition gives a clear `store directory ... is unusable: No space left on
+device (os error 28)`.
+
+**What the adapter does:** checks the state directory's free space when a
+send fails and says so in its warning, and keeps refused `reliable`
+messages to try again.
+
+**Ask:** pass the storage error through (or wrap it in a storage error
+type) instead of an encryption error, and document which send errors are
+worth retrying.
