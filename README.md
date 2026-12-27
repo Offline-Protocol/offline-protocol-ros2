@@ -219,7 +219,8 @@ file at start-up and names the key that is wrong.
   it took to publish them; with 50 % loss the link went down and up, and
   everything arrived once the loss stopped. With 300 ms delay, 100 ms
   jitter, reordering and duplication, reliable latency was 320 to 400 ms at
-  the median and 410 to 610 ms at p95. After a 30 s outage the robot got its
+  the median and 410 to 610 ms at p95 in most runs; one slow runner in
+  0.1.2 testing measured 544 ms and 854 ms. After a 30 s outage the robot got its
   zero Twist 1.1 to 1.4 s after the link went quiet (`stale_after_ms:
   1000`), and every reliable event sent during the outage arrived within
   about 25 s of the link coming back. Over a 2 Mbit/s link, images and point
@@ -233,8 +234,16 @@ file at start-up and names the key that is wrong.
   of 100 Twist commands sent at 10 Hz while 100 KB images arrived at 2 Hz,
   37 to 80 got through (the rest were replaced by newer ones), with gaps of
   up to 0.2 to 0.5 s; without the images all 100 arrived, at a median of
-  5 to 7 ms. Keep images and point clouds off a link that carries
+  5 to 10 ms. Keep images and point clouds off a link that carries
   commands, or send them small and slow.
+- **Storage speed.** The SDK flushes its state to `state_dir` durably, on
+  the thread that also moves every message, so slow storage holds up
+  traffic in both directions while a flush waits. Measured with the
+  Offline Protocol MAVLink bridge on CI runners: single SDK calls of up to
+  about 1 s on the runner's disk, none with the state on tmpfs. Put
+  `state_dir` on an SSD, eMMC or a high-endurance SD card, not a slow SD
+  card, USB stick or network file system (and not tmpfs: it holds the
+  identity).
 - **Order.** `latest` values never go backwards. `reliable` messages all
   arrive once, but after loss, an outage or a restart some arrive after
   newer ones; add a sequence number if your consumer needs order.
