@@ -158,6 +158,22 @@ different types on one local name.
   for `latest` topics a message from an older run than the current one is
   `stale`; for `reliable` topics it is checked against that run's own table,
   so it is published once and a repeat of it is a `duplicate`.
+- The receiving bridge's own restart: a killed bridge can have published a
+  reliable message that its SDK had not yet recorded as handled, and the
+  SDK hands it over again to the next run. So each published `reliable`
+  message is also recorded in `state_dir/delivered` (one line, written
+  right after publishing and flushed; rewritten from the newest 256
+  sequence numbers of the newest 8 runs per peer and topic when it passes
+  20,000 lines), and the next run reads it before the mesh starts. A
+  message that was accepted but still waiting for a subscriber or for the
+  receiving rate is not recorded, so its redelivery is published.
+  Transient-local topics are not recorded either: their sender replays the
+  last envelopes when the link comes up, and the restarted bridge's new
+  publisher must publish them again for late subscribers. A kill in
+  the moment between publishing and recording can still repeat that one
+  message; a power cut can lose the last lines of the record. If the record
+  cannot be written, messages are still published, the bridge logs it once
+  and counts `delivered_record_errors`, and tries again a minute later.
 - With boot ids that carry no counter (0.1.0 senders), the run that spoke
   last is treated as the current one. Per-run tables still catch repeats,
   but a `latest` value from an older run can be published after a newer

@@ -269,6 +269,23 @@ class InboundOrder:
             table.highest = seq
         return True, "ok"
 
+    def remember(self, boot: str, seq: int) -> None:
+        """Marks ``seq`` from run ``boot`` as seen without accepting it, for
+        what a previous run of this bridge published (read back at start).
+        The current run is not changed."""
+        table = self._table(boot)
+        if seq in table.seen:
+            return
+        table.seen[seq] = None
+        while len(table.seen) > self._window:
+            table.seen.popitem(last=False)
+        if seq > table.highest:
+            table.highest = seq
+
+    def seen(self) -> List[Tuple[str, int]]:
+        """Every (boot, seq) still held, oldest run and oldest seq first."""
+        return [(boot, seq) for boot, table in self._tables.items() for seq in table.seen]
+
 
 class EchoFilter:
     """Recognises the bridge's own inbound publications when its outbound
