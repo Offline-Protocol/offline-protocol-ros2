@@ -109,6 +109,10 @@ skew, hostile clients, fuzzing and a soak. Private release.
 
 ### Known issues
 
+- While a large message is being received, the SDK sends nothing else from
+  that bridge (about 175 ms for 100 KB on an Apple M-series laptop, longer
+  on CI runners), so commands sent at the same time are delayed or
+  replaced. Measured in CI and in docs/SDK-ASKS.md (ask 14).
 - Anyone who can reach the listen port can stall the bridge by sending
   large first frames: the SDK verifies an unauthenticated first frame of up
   to 1 MiB on its event loop, about 1.3 s of CPU per 1 MiB frame. Poses

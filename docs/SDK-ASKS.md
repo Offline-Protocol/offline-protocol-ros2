@@ -220,3 +220,24 @@ messages to try again.
 **Ask:** pass the storage error through (or wrap it in a storage error
 type) instead of an encryption error, and document which send errors are
 worth retrying.
+
+## 14. Large messages hold the event loop
+
+**Need:** an operator's commands must keep flowing while camera frames
+arrive on the same link.
+
+**Today:** the SDK handles each received message on its event loop, which
+also does every send. Measured on loopback with 0.36.0 on an Apple M-series
+laptop, the longest the receiving loop went without running anything else
+was about 150 ms for a 30 KB message, 175 ms for 100 KB and 280 ms for
+180 KB (sender side: 60 to 90 ms). On CI runners it is slower: in the
+Humble to Jazzy test, 10 Hz commands sent while 100 KB images arrived at
+2 Hz got through at 2 to 5 a second.
+
+**What the adapter does:** documents it, and measures it in
+`test/netem/test_netem_load.py::test_commands_while_large_messages_arrive`.
+
+**Ask:** do the per-byte work of a received message (decryption, the copy
+into Python) off the event loop, or in a way that lets other sends run
+between large messages, and pass `bytes` instead of lists across the
+bindings.

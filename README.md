@@ -226,6 +226,14 @@ file at start-up and names the key that is wrong.
   clouds near the size limit arrived intact, the image topic (`latest`)
   never held more than one waiting, and the bridge used GOODPUT of the
   link.
+- **Large messages slow everything else on that bridge.** The SDK handles
+  a received message on the event loop that also sends, so while a large
+  message is being received nothing else moves: about 175 ms for 100 KB on
+  an Apple M-series laptop, longer on small boards and CI runners. 10 Hz
+  commands sent while 100 KB images arrived at 2 Hz got through at 2 to 5
+  a second in CI. Keep images and point clouds off a link that carries
+  commands, or send them small and slow (see `test_commands_while_large_messages_arrive`
+  in the CI log for the measured numbers).
 - **Order.** `latest` values never go backwards. `reliable` messages all
   arrive once, but after loss, an outage or a restart some arrive after
   newer ones; add a sequence number if your consumer needs order.
