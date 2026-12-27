@@ -230,9 +230,10 @@ arrive on the same link.
 also does every send. Measured on loopback with 0.36.0 on an Apple M-series
 laptop, the longest the receiving loop went without running anything else
 was about 150 ms for a 30 KB message, 175 ms for 100 KB and 280 ms for
-180 KB (sender side: 60 to 90 ms). On CI runners it is slower: in the
-Humble to Jazzy test, 10 Hz commands sent while 100 KB images arrived at
-2 Hz got through at 2 to 5 a second.
+180 KB (sender side: 60 to 90 ms). On CI runners it is slower: of 100
+commands sent at 10 Hz while 100 KB images arrived at 2 Hz, 37 to 80 got
+through (all 100 without the images), and the longest gap between them
+was 0.2 to 0.5 s.
 
 **What the adapter does:** documents it, and measures it in
 `test/netem/test_netem_load.py::test_commands_while_large_messages_arrive`.
