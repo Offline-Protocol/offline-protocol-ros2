@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 from .config import RESERVED_PREFIX, BridgeConfig, PeerConfig, TopicConfig, effective_qos
+from .delivered import DeliveredRecord
 from .envelope import Envelope, EnvelopeError, decode, is_envelope
 from .mesh import MeshLink
 from .policy import ClockOffset, EchoFilter, InboundOrder, InboundRate, OutboundTopic
@@ -166,10 +167,14 @@ class BridgeCore:
         )
         self.mesh.on_failed = self._on_mesh_failed
         self.address: Optional[str] = None
+        #: Reliable messages published, kept across restarts (see delivered.py).
+        self.delivered = DeliveredRecord(cfg.state_dir, clock=clock)
 
     # -- lifecycle ----------------------------------------------------------
 
     def start(self) -> str:
+        # Before the mesh starts: the SDK may hand over messages at once.
+        self._load_delivered()
         self.address = self.mesh.start()
         self.boot = next_boot_id(self.cfg.state_dir)
         self._started_at = self._clock()
@@ -180,6 +185,25 @@ class BridgeCore:
 
     def stop(self) -> None:
         self.mesh.stop()
+        self.delivered.close()
+
+    def _load_delivered(self) -> None:
+        """Marks what the previous run published on reliable topics as seen,
+        so the SDK handing it over again after a restart is a duplicate."""
+        peers = {p.address for p in self.cfg.peers}
+        n = 0
+        for address, topic, boot, seq in self.delivered.load():
+            tcfg = self._in_cfg.get(topic)
+            if address not in peers or tcfg is None or tcfg.delivery != "reliable":
+                continue
+            key = (address, topic)
+            order = self._order.get(key)
+            if order is None:
+                order = self._order[key] = InboundOrder(tcfg.delivery)
+            order.remember(boot, seq)
+            n += 1
+        if n:
+            log.info("%d reliable messages published by the previous run are known", n)
 
     # -- outbound: local ROS message -> mesh ---------------------------------
 
@@ -610,6 +634,8 @@ class BridgeCore:
             log.exception("publishing %s failed", local)
             return False
         _inc(self.topic_stats[env.topic], "published")
+        if tcfg.delivery == "reliable":
+            self.delivered.record(peer.address, env.topic, env.boot, env.seq)
         if tcfg.stale_after_ms > 0:
             with self._lock:
                 self._last_rx[(peer.address, env.topic)] = now
@@ -736,6 +762,7 @@ class BridgeCore:
             "boot": self.boot,
             "peers": peers,
             "mesh": dict(self.mesh.stats, last_send_error=getattr(self.mesh, "last_send_error", None)),
-            "inbound": dict(self.stats),
+            "inbound": dict(self.stats, **(
+                {"delivered_record_errors": self.delivered.errors} if self.delivered.errors else {})),
             "topics": topics,
         }

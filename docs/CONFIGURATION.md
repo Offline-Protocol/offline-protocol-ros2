@@ -49,7 +49,7 @@ file is not respawned forever.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | (required) | This bridge's name. Letters, digits, `_`, `.`, `-`, up to 64. Carried in every envelope and used as the SDK profile |
-| `state_dir` | path | (required) | Where the sealed identity (`mls/`), the SDK's delivery state (`state/`) and the bridge's run counter (`bridge_boot_counter`) live. `~` and `$VARS` are expanded. Must persist across restarts and be writable only by the bridge's user. Create it for that user before the first run (`sudo install -d -m 700 -o <user> <dir>`) when its parent is not writable, as with `/var/lib` |
+| `state_dir` | path | (required) | Where the sealed identity (`mls/`), the SDK's delivery state (`state/`), the bridge's run counter (`bridge_boot_counter`) and its record of published reliable messages (`delivered`, bounded) live. `~` and `$VARS` are expanded. Must persist across restarts and be writable only by the bridge's user. Create it for that user before the first run (`sudo install -d -m 700 -o <user> <dir>`) when its parent is not writable, as with `/var/lib` |
 | `store_key_env` | string | `OFFLINE_PROTOCOL_STORE_KEY` | Name of the environment variable that holds the store key |
 | `app_label` | string | `offline-protocol-ros2` | SDK application label. Leave it unless you run several unrelated meshes |
 | `status_topic` | topic | `/offline_protocol_bridge/status` | Where the bridge publishes its status (`std_msgs/msg/String`, JSON) |

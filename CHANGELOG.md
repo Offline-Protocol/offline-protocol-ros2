@@ -10,6 +10,14 @@ skew, hostile clients, fuzzing and a soak. Private release.
 
 ### Fixed
 
+- A reliable message could be published twice after the receiving bridge
+  was killed and started again: it had been published, but the SDK had not
+  yet recorded it as handled and handed it over again, and the repeat
+  filter had started empty (`K2:5` twice in one CI run of the kill-restart
+  test). Published reliable messages are now recorded in
+  `state_dir/delivered` and read back at start. Found with a unit test
+  first, which also found that a record line cut short by the kill would
+  have swallowed the next one.
 - Reliable messages were lost when the receiving bridge restarted: the
   SDK's backlog arrived within a second, before DDS had matched the new
   publishers with the local subscribers (39 of 50 events lost in one CI
