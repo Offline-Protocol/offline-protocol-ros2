@@ -280,6 +280,9 @@ def test_kill_and_restart_each_side_mid_traffic():
         keys = op.probe.keys("/robot/events")
         assert no_duplicates(keys) == []
         assert "ZERO" in robot.probe.keys("/cmd_vel"), "no zero Twist when the operator's bridge died"
+        # A killed process closes its stream: that zero comes from link
+        # loss, not only from the staleness watchdog.
+        assert robot.topic("/cmd_vel").get("link_loss_zero_published", 0) >= 1, robot.topic("/cmd_vel")
         assert inversions(op.probe.keys("/robot/pose")) == 0
         assert all(m.alive() for m in net.machines)
         report("kill-restart", relink_robot_s=round(relink_robot, 1), relink_operator_s=round(relink_op, 1),

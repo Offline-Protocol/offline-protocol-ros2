@@ -140,3 +140,14 @@ def test_stale_after_ms():
     c = cfg(lambda d: d["topics"][0].update(stale_after_ms=500))
     assert c.topics[0].stale_after_ms == 500
     assert cfg().topics[0].stale_after_ms == 0
+
+
+def test_a_config_file_that_cannot_be_read_is_a_configuration_error(tmp_path):
+    """The node loads the file itself when started with ``ros2 run`` (as the
+    systemd unit does). A missing file came out as a FileNotFoundError and
+    exit code 1, where every other configuration problem is a
+    ConfigError and code 2."""
+    with pytest.raises(ConfigError, match=r"cannot read .*nope\.yaml: No such file"):
+        load_config(str(tmp_path / "nope.yaml"))
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(str(tmp_path))  # a directory

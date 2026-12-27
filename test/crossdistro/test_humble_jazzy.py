@@ -253,7 +253,10 @@ def test_a_humble_robot_and_a_jazzy_operator_station(boxes):
     # The graphs cannot see each other: the Jazzy graph has no /chatter at all.
     assert op.probe.cmd("count", topic="/chatter")["publishers"] == 0
     assert robot.probe.cmd("count", topic="/robot/chatter")["subscribers"] == 0
+    rs, os_ = robot.status(), op.status()
     print("\nCROSSDISTRO " + json.dumps({
         "chatter": len(chatter), "poses": len(poses), "scans": len(scans["keys"]),
         "images": len(images["keys"]), "cmd_vel": len(cmds),
-        "robot": robot.distro, "operator": op.distro}, sort_keys=True))
+        "robot": robot.distro, "operator": op.distro,
+        "robot_topics": rs.get("topics"), "operator_topics": os_.get("topics"),
+        "robot_mesh": rs.get("mesh"), "operator_mesh": os_.get("mesh")}, sort_keys=True))
