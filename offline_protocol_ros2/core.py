@@ -187,6 +187,15 @@ class BridgeCore:
         self.mesh.stop()
         self.delivered.close()
 
+    @staticmethod
+    def _recorded(tcfg: TopicConfig) -> bool:
+        """Whether published messages of an inbound topic are recorded across
+        restarts: ``reliable`` ones, except transient-local topics. Their
+        sender replays the last envelopes when the link comes up, and after
+        this bridge restarts its new publisher has not published them, so a
+        late subscriber here needs them again."""
+        return tcfg.delivery == "reliable" and effective_qos(tcfg, "pub").durability != "transient_local"
+
     def _load_delivered(self) -> None:
         """Marks what the previous run published on reliable topics as seen,
         so the SDK handing it over again after a restart is a duplicate."""
@@ -194,7 +203,7 @@ class BridgeCore:
         n = 0
         for address, topic, boot, seq in self.delivered.load():
             tcfg = self._in_cfg.get(topic)
-            if address not in peers or tcfg is None or tcfg.delivery != "reliable":
+            if address not in peers or tcfg is None or not self._recorded(tcfg):
                 continue
             key = (address, topic)
             order = self._order.get(key)
@@ -634,7 +643,7 @@ class BridgeCore:
             log.exception("publishing %s failed", local)
             return False
         _inc(self.topic_stats[env.topic], "published")
-        if tcfg.delivery == "reliable":
+        if self._recorded(tcfg):
             self.delivered.record(peer.address, env.topic, env.boot, env.seq)
         if tcfg.stale_after_ms > 0:
             with self._lock:

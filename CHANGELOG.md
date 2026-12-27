@@ -15,7 +15,8 @@ skew, hostile clients, fuzzing and a soak. Private release.
   yet recorded it as handled and handed it over again, and the repeat
   filter had started empty (`K2:5` twice in one CI run of the kill-restart
   test). Published reliable messages are now recorded in
-  `state_dir/delivered` and read back at start. Found with a unit test
+  `state_dir/delivered` and read back at start (not for transient-local
+  topics, whose replay after a restart is wanted). Found with a unit test
   first, which also found that a record line cut short by the kill would
   have swallowed the next one.
 - Reliable messages were lost when the receiving bridge restarted: the

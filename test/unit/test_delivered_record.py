@@ -62,6 +62,9 @@ CFG = {
         {"topic": "/events", "type": "std_msgs/msg/String", "direction": "in",
          "delivery": "reliable", "max_rate_hz": 1000},
         {"topic": "/pose", "type": "std_msgs/msg/String", "direction": "in", "max_rate_hz": 1000},
+        {"topic": "/map", "type": "std_msgs/msg/String", "direction": "in", "delivery": "reliable",
+         "ttl_ms": 0, "max_rate_hz": 1000,
+         "qos": {"reliability": "reliable", "durability": "transient_local", "depth": 1}},
     ],
 }
 
@@ -135,6 +138,22 @@ def test_held_messages_that_were_never_published_are_published_after_a_restart(t
     for i in range(1, 4):
         second.deliver("/events", i)
     assert second.data("/robot/events") == ["7.ab:1", "7.ab:2", "7.ab:3"]
+
+
+def test_a_latched_topic_is_published_again_after_a_restart(tmp_path):
+    # The sender replays its transient-local envelopes when the link comes
+    # up, unchanged, for a receiver that restarted: the new publisher has
+    # not published them, so a late subscriber on this graph needs them.
+    # Found by test_transient_local_data_survives_either_bridge_restarting.
+    first = Bridge(tmp_path)
+    first.deliver("/map", 1)
+    assert first.data("/robot/map") == ["7.ab:1"]
+    second = Bridge(tmp_path)
+    second.deliver("/map", 1)
+    assert second.data("/robot/map") == ["7.ab:1"]
+    # A repeat within one run is still dropped.
+    second.deliver("/map", 1)
+    assert second.data("/robot/map") == ["7.ab:1"]
 
 
 def test_latest_topics_are_not_recorded(tmp_path):

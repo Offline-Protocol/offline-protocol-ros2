@@ -166,7 +166,10 @@ different types on one local name.
   sequence numbers of the newest 8 runs per peer and topic when it passes
   20,000 lines), and the next run reads it before the mesh starts. A
   message that was accepted but still waiting for a subscriber or for the
-  receiving rate is not recorded, so its redelivery is published. A kill in
+  receiving rate is not recorded, so its redelivery is published.
+  Transient-local topics are not recorded either: their sender replays the
+  last envelopes when the link comes up, and the restarted bridge's new
+  publisher must publish them again for late subscribers. A kill in
   the moment between publishing and recording can still repeat that one
   message; a power cut can lose the last lines of the record. If the record
   cannot be written, messages are still published, the bridge logs it once
