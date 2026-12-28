@@ -144,6 +144,7 @@ class BridgeCore:
         # removed when its zero is published and added again by the next
         # message, so each silence gives one zero.
         self._last_rx: Dict[Tuple[str, str], float] = {}
+        self._zero_warned: Dict[Tuple[str, str], float] = {}
         stale = [t.stale_after_ms for t in cfg.topics if t.receives and t.stale_after_ms > 0]
         self._stale_period: Optional[float] = (
             min(0.25, max(0.02, min(stale) / 1000.0 / 5.0)) if stale else None
@@ -244,7 +245,6 @@ class BridgeCore:
         schedules itself for the earliest time something more can go."""
         with self._lock:
             self._wake_pending = False
-            self._timer_at = None
         now = self._clock()
         resend_wait = self._resend_kept(now)
         next_wait = -1.0
@@ -294,12 +294,19 @@ class BridgeCore:
         if resend_wait >= 0 and (next_wait < 0 or resend_wait < next_wait):
             next_wait = resend_wait
         if next_wait >= 0:
-            due = now + next_wait
-            with self._lock:
-                if self._timer_at is not None and self._timer_at <= due:
-                    return
+            # An immediate wake does not consume an outstanding timer. Only
+            # the mesh thread schedules and fires these callbacks.
+            due = now + max(next_wait, 0.001)
+            if self._timer_at is not None and self._timer_at <= due:
+                return
+
+            def timed_flush() -> None:
+                if self._timer_at == due:
+                    self._timer_at = None
+                    self._flush()
+
+            if self.mesh.call_later(max(due - self._clock(), 0.001), timed_flush):
                 self._timer_at = due
-            self.mesh.call_later(max(next_wait, 0.001), self._flush)
 
     def _keep(self, tcfg: TopicConfig, peer: PeerConfig, text: str, now: float, counted: List[bool]) -> None:
         """Keeps a reliable envelope the SDK refused, to try again."""
@@ -332,11 +339,13 @@ class BridgeCore:
             stats = self.topic_stats[topic]
             while kept:
                 peer, text, give_up, counted = kept[0]
-                if give_up is not None and now >= give_up:
+                # A previous SDK write in this loop may have blocked.
+                remaining = None if give_up is None else int((give_up - self._clock()) * 1000)
+                if remaining is not None and remaining <= 0:
                     kept.popleft()
                     _inc(stats, "send_failed_dropped")
                     continue
-                if not self._send(peer, tcfg, text):
+                if not self._send(peer, tcfg, text, remaining):
                     break
                 kept.popleft()
                 _inc(stats, "resent")
@@ -347,8 +356,10 @@ class BridgeCore:
             left = left or bool(kept)
         return RESEND_PERIOD_S if left else -1.0
 
-    def _send(self, peer: PeerConfig, tcfg: TopicConfig, text: str) -> bool:
-        ttl = tcfg.ttl_ms
+    def _send(
+        self, peer: PeerConfig, tcfg: TopicConfig, text: str, remaining_ms: Optional[int] = None
+    ) -> bool:
+        ttl = tcfg.ttl_ms if remaining_ms is None else remaining_ms
         if tcfg.delivery == "reliable" and ttl > 0:
             # The receiving SDK drops a message whose expiry has passed by
             # its own clock. When the peer's clock is ahead of ours, move the
@@ -535,9 +546,11 @@ class BridgeCore:
         publishers with the local subscribers; published then, the backlog
         would be lost. So for at most ``startup_hold_s`` it waits."""
         hold = self.cfg.startup_hold_s
-        if self._has_subscribers is None or hold <= 0 or self._started_at is None:
+        if self._has_subscribers is None or hold <= 0:
             return False
-        if not (0.0 <= now - self._started_at < hold):
+        # The mesh can deliver messages before start() returns. The full
+        # discovery interval still applies once the bridge is ready.
+        if self._started_at is not None and not (0.0 <= now - self._started_at < hold):
             return False
         try:
             return not self._has_subscribers(local)
@@ -634,11 +647,12 @@ class BridgeCore:
         local = self.cfg.local_inbound_name(tcfg, peer)
         # Our own outbound subscription on this name (if any) will hear this
         # publication: remember it so it is not sent back.
-        if local in self.outbound:
-            self.echo.note_published(local, env.data, now)
+        echo_id = self.echo.note_published(local, env.data, now) if local in self.outbound else None
         try:
             self._publish(local, tcfg, env.data)
         except Exception:
+            if echo_id is not None:
+                self.echo.cancel_publication(echo_id)
             self._drop(env.topic, "publish_error")
             log.exception("publishing %s failed", local)
             return False
@@ -671,22 +685,35 @@ class BridgeCore:
                 tcfg = self._in_cfg.get(key[1])
                 if tcfg is not None and (now - last) * 1000.0 >= tcfg.stale_after_ms:
                     due.append(key)
-            for key in due:
-                del self._last_rx[key]
         published: List[str] = []
         for address, topic in due:
             peer = self.cfg.peer_by_address(address)
             tcfg = self._in_cfg[topic]
-            if peer is None or self._publish_zero is None:
-                continue
-            local = self.cfg.local_inbound_name(tcfg, peer)
-            try:
-                self._publish_zero(local, tcfg)
-                _inc(self.topic_stats[topic], "stale_zero_published")
-                published.append(local)
-            except Exception:
-                log.exception("staleness publish on %s failed", local)
+            if peer is not None and self._try_zero(peer, tcfg, "stale_zero_published"):
+                published.append(self.cfg.local_inbound_name(tcfg, peer))
         return published
+
+    def _try_zero(self, peer: PeerConfig, tcfg: TopicConfig, counter: str) -> bool:
+        if self._publish_zero is None:
+            return False
+        key = (peer.address, tcfg.topic)
+        local = self.cfg.local_inbound_name(tcfg, peer)
+        try:
+            self._publish_zero(local, tcfg)
+        except Exception:
+            _inc(self.topic_stats[tcfg.topic], "zero_publish_errors")
+            # The watchdog may retry every 20 ms during a sustained failure.
+            now = self._clock()
+            last = self._zero_warned.get(key)
+            if last is None or not 0 <= now - last < 60.0:
+                self._zero_warned[key] = now
+                log.exception("publishing a zero on %s failed", local)
+            return False
+        with self._lock:
+            self._last_rx.pop(key, None)
+        self._zero_warned.pop(key, None)
+        _inc(self.topic_stats[tcfg.topic], counter)
+        return True
 
     # -- link loss ----------------------------------------------------------
 
@@ -708,15 +735,7 @@ class BridgeCore:
                 continue
             if tcfg.peers and peer.name not in tcfg.peers:
                 continue
-            local = self.cfg.local_inbound_name(tcfg, peer)
-            with self._lock:
-                # This silence already has its zero.
-                self._last_rx.pop((peer.address, tcfg.topic), None)
-            try:
-                self._publish_zero(local, tcfg)
-                _inc(self.topic_stats[tcfg.topic], "link_loss_zero_published")
-            except Exception:
-                log.exception("link-loss publish on %s failed", local)
+            self._try_zero(peer, tcfg, "link_loss_zero_published")
 
     def _replay(self, peer: PeerConfig) -> None:
         """Sends a transient-local topic's retained envelopes to a peer whose
@@ -747,7 +766,7 @@ class BridgeCore:
                 merged["out_pending"] = out.pending()
                 if out.delivery == "reliable":
                     merged["send_failed_waiting"] = sum(
-                        len(kept) for (t, _), kept in self._resend.items() if t == name)
+                        len(kept) for (t, _), kept in list(self._resend.items()) if t == name)
             topics[name] = merged
         peers: List[Dict[str, object]] = []
         for p in self.cfg.peers:

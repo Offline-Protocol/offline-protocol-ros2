@@ -3,6 +3,22 @@
 All notable changes to this project are listed here. Versions follow
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Hold reliable messages for subscriber discovery even when the mesh
+  delivers them before startup finishes.
+- Keep the staleness watchdog armed if publishing a zero fails. The next
+  check retries it and `zero_publish_errors` counts failures.
+- Retry refused sends with only the remaining lifetime. Reuse the pending
+  timer when a burst of messages arrives before the next send is due.
+- Bound the echo filter by total publications and expire each copy
+  independently. Remove the echo entry when a publication fails so it
+  cannot suppress a later local message.
+- Take snapshots of retry queues and clock samples for status reporting
+  while the mesh thread is updating them.
+
 ## [0.1.2] - 2026-12-27
 
 Fixes from a test-and-debug pass with network impairment, restarts, clock

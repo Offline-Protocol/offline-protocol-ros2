@@ -188,3 +188,25 @@ def test_one_peer_refusing_does_not_hold_up_the_others(tmp_path):
     assert w.sent("/events", to=B) == [f"e{i}" for i in range(5)]
     # Each message once in out_sent, however many peers it went to.
     assert w.stats("/events")["out_sent"] == 5
+
+
+def test_frequent_offers_share_a_flush_timer(tmp_path):
+    w = World(tmp_path)
+    w.local("/pose", "first")
+    baseline = len(w.mesh.timers)
+    for i in range(1000):
+        w.local("/pose", str(i))
+    assert len(w.mesh.timers) == baseline + 1
+    w.advance(0.1)
+    assert w.sent("/pose") == ["first", "999"]
+
+
+def test_retry_only_uses_remaining_ttl(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    w.mesh.ok = False
+    w.local("/acks", "a")
+    ttls = []
+    monkeypatch.setattr(w.mesh, "send", lambda *a, **kw: ttls.append(kw["ttl_ms"]) or True)
+    w.mono += 1.25
+    w.mesh.run_due()
+    assert ttls == [750]

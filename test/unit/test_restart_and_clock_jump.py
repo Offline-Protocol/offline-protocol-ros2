@@ -243,3 +243,17 @@ def test_a_peer_sending_the_wrong_type_does_not_flood_the_log(tmp_path, monkeypa
     wrong(2000)
     assert len(mismatch_lines()) == 2
     assert "1000 dropped" in mismatch_lines()[1], mismatch_lines()[1]
+
+
+def test_backlog_arriving_inside_mesh_start_waits_for_discovery(tmp_path, monkeypatch):
+    def early_start(mesh):
+        event = Envelope("robot", "1.ab", 1, "/events", "std_msgs/msg/String", 0, b"early")
+        mesh.on_message(A, event.encode())
+        return "self"
+
+    monkeypatch.setattr(Mesh, "start", early_start)
+    w = World(tmp_path)
+    assert w.published == []
+    w.subscribed.add("/robot/events")
+    w.advance(0.1)
+    assert w.data("/robot/events") == [b"early"]

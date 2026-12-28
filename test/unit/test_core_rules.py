@@ -310,3 +310,37 @@ def test_reliable_dedup_across_interleaved_sender_runs():
     m(A, env("/events", 2, type_=t, boot="1.aa", data=b"old2"))
     assert [d for _, d in published] == [b"old1", b"new1", b"old2", b"new2"]
     assert core.stats["in_duplicate"] == 2
+
+
+def test_failed_stop_does_not_disarm_watchdog(caplog):
+    clock = Clock()
+    core, _, zeros = make(cfg=stale_cfg(), clock=clock)
+    publish = core._publish_zero
+
+    def fail(local, topic):
+        raise RuntimeError("temporary publisher failure")
+
+    core._publish_zero = fail
+    core.mesh.on_message(A, env("/cmd_vel", 1, type_="geometry_msgs/msg/Twist"))
+    core.mesh.on_link(A, False)
+    clock.t += 1
+    assert core.check_stale(clock.t) == []
+    assert core.topic_stats["/cmd_vel"].get("zero_publish_errors") == 2
+    assert caplog.text.count("publishing a zero on /alpha/cmd_vel failed") == 1
+    core._publish_zero = publish
+    assert core.check_stale(clock.t) == ["/alpha/cmd_vel"]
+    assert core.check_stale(clock.t) == []
+    assert zeros == ["/alpha/cmd_vel"]
+
+
+def test_failed_publication_cannot_hide_a_real_local_message():
+    core, _, _ = make()
+
+    def fail(local, topic, data):
+        raise RuntimeError("temporary publisher failure")
+
+    core._publish = fail
+    core.mesh.on_message(A, env("/team", 1, type_="std_msgs/msg/String", data=b"ready"))
+    assert core.stats["in_publish_error"] == 1
+    core.on_local("/team", b"ready")
+    assert {addr for addr, *_ in core.mesh.sent} == {A, B}
