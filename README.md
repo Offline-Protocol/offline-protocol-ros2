@@ -9,60 +9,46 @@
 
 > Share selected topics between independent ROS 2 graphs without extending DDS discovery across the link.
 
-[![CI on main](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml?query=branch%3Amain)
-[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-0969da.svg)](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
-[![SDK 0.36.0](https://img.shields.io/badge/SDK-0.36.0-036672.svg)](https://github.com/Offline-Protocol/offline-protocol-sdk/releases/tag/v0.36.0)
-[![license AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](#license)
-[![ROS 2 Humble | Jazzy](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy-lightgrey.svg)](#install)
+[![CI](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml?query=branch%3Amain)
+[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
+[![Python SDK v0.36.0](https://img.shields.io/badge/Python%20SDK-v0.36.0-orange.svg?logo=pypi)](https://pypi.org/project/offline-protocol-sdk/0.36.0/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only%20or%20Commercial-blue.svg)](#license)
+[![Platforms](https://img.shields.io/badge/platforms-ROS%202%20Humble%20%7C%20Jazzy-lightgrey.svg)](#install)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/9TQGrxaPJk)
 
-[**Quickstart**](#quickstart-about-10-minutes-one-machine) · [Install](#install) · [Configuration](#configuration-summary) · [Examples](config) · [Security](#security-model) · [Limits](#limits) · [Tests](#what-is-tested) · [Documentation](#documentation)
+**Dual-licensed.** Use the bridge under [AGPL-3.0-only](LICENSE) or [request a commercial license](mailto:legal@offlineprotocol.com) from Offline Protocol. See [License](#license) for details.
 
 ## Features
 
-Run an `offline_protocol_ros2` bridge node on each robot or operator station.
-Each node subscribes locally and republishes selected messages received
-over the encrypted [Offline Protocol mesh](https://github.com/Offline-Protocol/offline-protocol-sdk).
+- **Independent ROS Graphs** — Exchange selected topics across ROS domains while keeping DDS discovery local to each network.
+- **Topic Selection** — Choose which peers can send or receive each topic and set its direction in YAML ([robot configuration](config/robot.yaml)).
+- **Message Types** — Forward serialized ROS messages, including custom types. Install matching definitions on both sides.
+- **Remapping and Namespaces** — Publish each robot’s data under its own namespace or combine several robots on one topic ([fleet example](config/fleet_shared_topic.yaml)).
+- **Latest Values** — Keep only the newest unsent pose or sensor reading and discard old samples during outages.
+- **Reliable Events** — Queue events during a disconnection and retry until delivery or expiry ([delivery modes](docs/CONFIGURATION.md#delivery)).
+- **Rate and Size Limits** — Check message size and publication rate at both ends of the link.
+- **End-to-End Encryption** — The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk) encrypts messages between bridges with MLS.
+- **Link Watchdog** — Configure a zero Twist on link loss or after a period without fresh messages ([topic options](docs/CONFIGURATION.md#topics)).
+- **Diagnostics** — Read peer state and message counters from the [status topic](docs/CONFIGURATION.md#the-status-topic).
+- **Humble and Jazzy** — Run on Ubuntu 22.04 or 24.04, including x86_64 and arm64. See [cross-distribution limits](#limits).
 
-- **Select topics per peer.** Configure direction, message type, namespace, size and rate in YAML.
-- **Choose delivery per topic.** Keep only the latest pose or queue reliable events across a disconnection.
-- **Keep local graphs independent.** Use Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04, on x86_64 or arm64. Services, actions and parameters stay local.
+> **Before deployment**, restrict the peer-stream listener to trusted peers. See the [firewall guidance](#security-model) for the SDK 0.36.0 connection stall. The bridge carries topics only. Services, actions and parameters stay local.
 
-> **Before deployment**, restrict the peer-stream listener to trusted peers. The [security model](#security-model) explains the SDK 0.36.0 connection stall and the tested firewall rules.
+## Install
 
-## How it works
+| Option | How | Notes |
+|---|---|---|
+| From source | `colcon build` in your workspace, as in the [quick start](#quick-start) | Tested on Humble and Jazzy only. Other distros on a platform the SDK has wheels for may work but are not tested |
+| [Release tarball](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2) | Unpack `offline-protocol-ros2-<version>-<distro>-linux-<arch>.tar.gz` into `/opt/offline_protocol_ros2` and `source /opt/offline_protocol_ros2/install/setup.bash` | Built in CI for Humble and Jazzy on x86_64 and aarch64, and installed into a clean ROS image as a check |
+| Container | `docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy .`; see [Compose example](docker/compose.example.yaml) | CI runs the whole test suite inside this image |
 
-```mermaid
-flowchart LR
-  subgraph A["Robot A: its own ROS graph"]
-    a1["your nodes"] -->|"/pose, /events"| ba["bridge node"]
-    ba -->|"/cmd_vel"| a1
-  end
-  subgraph B["Operator station: its own ROS graph"]
-    bb["bridge node"] -->|"/robot_a/pose, /robot_a/events"| b1["your nodes"]
-    b1 -->|"/cmd_vel"| bb
-  end
-  ba <-->|"Offline Protocol: MLS-encrypted messages<br/>LAN peer stream, Bluetooth LE or relay"| bb
-```
+Install the SDK from PyPI with `pip3 install offline-protocol-sdk==0.36.0`
+(Linux x86_64 and aarch64 with glibc 2.34 or newer, macOS arm64). Add the
+`lan` extra (`'offline-protocol-sdk[lan]==0.36.0'`) for DNS-SD discovery.
 
-1. The bridge subscribes to each `out` topic as serialized bytes (no
-   deserialization, works with any message type, including your own).
-2. Each message is checked against the topic's size limit and rate limit.
-   `latest` topics keep only the newest unsent value; `reliable` topics keep a
-   short bounded queue.
-3. The message goes to each configured peer as an Offline Protocol message
-   with its topic and type. The SDK encrypts it in an MLS session between the
-   two bridges.
-4. The receiving bridge checks the sender is a configured peer, the topic is
-   on its own allowlist as `in`, the type matches, and its own size and rate
-   limits hold, then publishes the bytes on the local topic (optionally under
-   the peer's namespace).
+## Quick Start
 
-Details, including deduplication, loop prevention and failure handling, are
-in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Quickstart (about 10 minutes, one machine)
-
-This runs two isolated ROS graphs on one machine (domains 11 and 22, discovery
+**Allow about 10 minutes.** This runs two isolated ROS graphs on one machine (domains 11 and 22, discovery
 limited to localhost) and joins them only through two bridges.
 
 Start with ROS 2 Humble or Jazzy installed and sourced. Cloning this
@@ -142,17 +128,48 @@ shows the link state and every counter. CI runs this quickstart with the
 [docs/INTEGRATION.md](docs/INTEGRATION.md) walks through provisioning,
 launch files, systemd, containers and several deployment recipes.
 
-## Install
+## Building the Bridge
 
-| Option | How | Notes |
-|---|---|---|
-| From source | `colcon build` in your workspace, as in the quickstart | Tested on Humble and Jazzy only. Other distros on a platform the SDK has wheels for may work but are not tested |
-| Release tarball | Unpack `offline-protocol-ros2-<version>-<distro>-linux-<arch>.tar.gz` into `/opt/offline_protocol_ros2` and `source /opt/offline_protocol_ros2/install/setup.bash` | Built in CI for Humble and Jazzy on x86_64 and aarch64, and installed into a clean ROS image as a check |
-| Container | `docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy .`; see `docker/compose.example.yaml` | CI runs the whole test suite inside this image |
+With ROS 2 sourced, the SDK installed and this package in your workspace’s `src` directory, build and load the package from the workspace root.
 
-Install the SDK from PyPI with `pip3 install offline-protocol-sdk==0.36.0`
-(Linux x86_64 and aarch64 with glibc 2.34 or newer, macOS arm64). Add the
-`lan` extra (`'offline-protocol-sdk[lan]==0.36.0'`) for DNS-SD discovery.
+```bash
+colcon build --packages-select offline_protocol_ros2
+source install/setup.bash
+ros2 pkg executables offline_protocol_ros2
+```
+
+The executable list includes `bridge`, `identity` and `quickstart`. See the [integration guide](docs/INTEGRATION.md) for launch files, services and containers.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph A["Robot A: its own ROS graph"]
+    a1["your nodes"] -->|"/pose, /events"| ba["bridge node"]
+    ba -->|"/cmd_vel"| a1
+  end
+  subgraph B["Operator station: its own ROS graph"]
+    bb["bridge node"] -->|"/robot_a/pose, /robot_a/events"| b1["your nodes"]
+    b1 -->|"/cmd_vel"| bb
+  end
+  ba <-->|"Offline Protocol: MLS-encrypted messages<br/>LAN peer stream, Bluetooth LE or relay"| bb
+```
+
+1. The bridge subscribes to each `out` topic as serialized bytes (no
+   deserialization, works with any message type, including your own).
+2. Each message is checked against the topic's size limit and rate limit.
+   `latest` topics keep only the newest unsent value; `reliable` topics keep a
+   short bounded queue.
+3. The message goes to each configured peer as an Offline Protocol message
+   with its topic and type. The SDK encrypts it in an MLS session between the
+   two bridges.
+4. The receiving bridge checks the sender is a configured peer, the topic is
+   on its own allowlist as `in`, the type matches, and its own size and rate
+   limits hold, then publishes the bytes on the local topic (optionally under
+   the peer's namespace).
+
+Details, including deduplication, loop prevention and failure handling, are
+in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Configuration summary
 
@@ -187,6 +204,59 @@ topics:
 Every option, default and range is in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md). The node refuses an invalid
 file at start-up and names the key that is wrong.
+
+## Security model
+
+- **Encryption.** The SDK encrypts every message end to end in an MLS
+  (RFC 9420) session between the two bridges. The bridge sets the SDK's
+  `require_encryption` option and drops any message the SDK reports as not
+  encrypted (`inbound.in_unencrypted`). CI checks that every message
+  delivered in its SDK tests was reported encrypted; it does not capture and
+  inspect the bytes on the wire.
+- **Identity.** Each bridge has its own key pair, generated on first start.
+  Its address (`off1...`) is derived from the public key. The identity is
+  stored in `bridge.state_dir`, sealed with ChaCha20-Poly1305 under a 32-byte
+  store key from an environment variable. Without the key the identity
+  cannot be opened, and a wrong key is refused rather than replaced.
+- **Who is trusted.** A bridge only publishes messages from addresses in its
+  own `peers` list, only for topics it lists as `in` or `both`, only with the
+  configured type, size and rate. Messages from any other identity are
+  dropped before the bridge's rules see them and counted as
+  `inbound.in_unknown_peer`. A stream the bridge dials is pinned to the
+  configured address: if another identity answers at that endpoint, the
+  stream is closed. CI tests both with real SDK links.
+- **What is exposed on the local network.** One TCP port
+  (`transport.lan.listen_port`, 7878 by default) on `listen_host`. Any device
+  can connect and prove an Offline Protocol identity, but messages from
+  unlisted identities are dropped. DNS-SD advertising is off by default. Set
+  `listen_host` to the mesh or radio interface to keep the port off other
+  networks. A side that only dials out can set `listen_port: null` and
+  listen on nothing.
+- **Known issue: the listen port can be used to slow the bridge.** Garbage,
+  malformed frames, idle connections and connection churn do not disturb
+  it (tested). But a device that sends complete first frames of tens of KiB
+  to 1 MiB makes the SDK spend about 1.3 s of CPU on each 1 MiB frame on its
+  event loop, and the bridge slows to about one message a second while it
+  keeps doing so (CI records this as an expected failure). Until the SDK
+  limits this, accept the port only from your peers. With `iptables`:
+
+  ```bash
+  sudo iptables -A INPUT -p tcp --dport 7878 -s 192.168.50.10 -j ACCEPT   # each peer
+  sudo iptables -A INPUT -p tcp --dport 7878 -j DROP
+  ```
+
+  CI tests that these two rules keep the same attack, from other addresses,
+  from slowing the link. A device that can send from a peer's own address
+  is not stopped by them.
+- **Relaying.** Like any Offline Protocol node, the bridge's SDK engine
+  relays other participants' sealed messages it receives toward their
+  recipients (it cannot read them), within the SDK's default relay rate
+  limits.
+- **What it does not protect.** Anything already on the robot's own DDS
+  graph is outside the bridge's control; secure that with SROS2 or your
+  middleware's own controls. Topic names, types and sizes are visible to the
+  two bridges, and traffic timing is visible to anyone who can watch the
+  link.
 
 ## Limits
 
@@ -263,62 +333,14 @@ file at start-up and names the key that is wrong.
 - `latest` topics use the SDK's ephemeral sends, which go over a live direct
   link only; to reach a peer through relays, use `reliable`.
 
-## Security model
-
-- **Encryption.** The SDK encrypts every message end to end in an MLS
-  (RFC 9420) session between the two bridges. The bridge sets the SDK's
-  `require_encryption` option and drops any message the SDK reports as not
-  encrypted (`inbound.in_unencrypted`). CI checks that every message
-  delivered in its SDK tests was reported encrypted; it does not capture and
-  inspect the bytes on the wire.
-- **Identity.** Each bridge has its own key pair, generated on first start.
-  Its address (`off1...`) is derived from the public key. The identity is
-  stored in `bridge.state_dir`, sealed with ChaCha20-Poly1305 under a 32-byte
-  store key from an environment variable. Without the key the identity
-  cannot be opened, and a wrong key is refused rather than replaced.
-- **Who is trusted.** A bridge only publishes messages from addresses in its
-  own `peers` list, only for topics it lists as `in` or `both`, only with the
-  configured type, size and rate. Messages from any other identity are
-  dropped before the bridge's rules see them and counted as
-  `inbound.in_unknown_peer`. A stream the bridge dials is pinned to the
-  configured address: if another identity answers at that endpoint, the
-  stream is closed. CI tests both with real SDK links.
-- **What is exposed on the local network.** One TCP port
-  (`transport.lan.listen_port`, 7878 by default) on `listen_host`. Any device
-  can connect and prove an Offline Protocol identity, but messages from
-  unlisted identities are dropped. DNS-SD advertising is off by default. Set
-  `listen_host` to the mesh or radio interface to keep the port off other
-  networks. A side that only dials out can set `listen_port: null` and
-  listen on nothing.
-- **Known issue: the listen port can be used to slow the bridge.** Garbage,
-  malformed frames, idle connections and connection churn do not disturb
-  it (tested). But a device that sends complete first frames of tens of KiB
-  to 1 MiB makes the SDK spend about 1.3 s of CPU on each 1 MiB frame on its
-  event loop, and the bridge slows to about one message a second while it
-  keeps doing so (CI records this as an expected failure). Until the SDK
-  limits this, accept the port only from your peers. With `iptables`:
-
-  ```bash
-  sudo iptables -A INPUT -p tcp --dport 7878 -s 192.168.50.10 -j ACCEPT   # each peer
-  sudo iptables -A INPUT -p tcp --dport 7878 -j DROP
-  ```
-
-  CI tests that these two rules keep the same attack, from other addresses,
-  from slowing the link. A device that can send from a peer's own address
-  is not stopped by them.
-- **Relaying.** Like any Offline Protocol node, the bridge's SDK engine
-  relays other participants' sealed messages it receives toward their
-  recipients (it cannot read them), within the SDK's default relay rate
-  limits.
-- **What it does not protect.** Anything already on the robot's own DDS
-  graph is outside the bridge's control; secure that with SROS2 or your
-  middleware's own controls. Topic names, types and sizes are visible to the
-  two bridges, and traffic timing is visible to anyone who can watch the
-  link.
-
 ## What is tested
 
 [![Soak on main](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/soak.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/soak.yml?query=branch%3Amain)
+
+CI builds Humble and Jazzy on x86_64 and arm64, runs two isolated ROS graphs, checks the release quick start and measures delivery under network impairment.
+
+<details>
+<summary>Test scenarios, measurements and pass criteria</summary>
 
 All of it runs in GitHub Actions, workflow **CI** (`.github/workflows/ci.yml`),
 on every pull request and on `main`.
@@ -336,6 +358,8 @@ The **Soak** workflow (`.github/workflows/soak.yml`, weekly and on demand)
 runs the soak for 25 minutes (or as long as asked) on both distros, with the
 same pass rules and `soak.csv` of RSS and queue sizes every 5 s as an
 artifact, and the fuzz tests at 20 times their case count.
+
+</details>
 
 ## Not yet tested
 
@@ -376,21 +400,40 @@ artifact, and the fuzz tests at 20 times their case count.
 | [Architecture](docs/ARCHITECTURE.md) | Message flow, loop prevention and restart behavior |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
 | [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
+| [Example configurations](config) | Starting points for local trials and deployment |
+| [Security model](#security-model) | Peer identity, trust and network exposure |
+| [Test results](#what-is-tested) | CI coverage, [limits](#limits) and [untested scenarios](#not-yet-tested) |
+| [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases) |
 
-## Development and support
+## Community
 
-- Start with [CONTRIBUTING.md](CONTRIBUTING.md) to build `offline_protocol_ros2` and run the tests.
-- Compare the [changelog](CHANGELOG.md) with the [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases). Repository access is required.
-- Use [repository issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) for bugs and feature requests. Report security concerns privately through [Offline Protocol](https://offlineprotocol.com).
-- For general SDK questions, visit the [SDK community](https://github.com/Offline-Protocol/offline-protocol-sdk#community). Keep private configurations, logs and credentials out of public channels.
+Join the [developer Discord](https://discord.gg/9TQGrxaPJk) for general SDK questions.
+Use [GitHub issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) for bridge bugs and feature requests.
+Report security concerns privately through [Offline Protocol](https://offlineprotocol.com).
+Keep private logs, configurations and credentials out of public channels.
+
+## Development
+
+Run these checks from the repository root. The unit and SDK tests run without ROS 2.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install pyyaml pytest ruff offline-protocol-sdk==0.36.0
+ruff check .
+pytest test/unit test/sdk
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test setup and pull request guidelines.
 
 ## License
 
 Copyright © Offline Protocol, Inc.
 
-This adapter is available under the **GNU Affero General Public License v3.0 only**
-([`AGPL-3.0-only`](LICENSE)). For a commercial license covering this adapter,
-contact [Offline Protocol](mailto:legal@offlineprotocol.com).
+The bridge is **dual-licensed**.
+
+- **GNU Affero General Public License v3.0 only** — See [LICENSE](LICENSE) for the AGPL-3.0-only terms.
+- **Commercial license** — Contact [Offline Protocol, Inc.](mailto:legal@offlineprotocol.com) for terms covering this bridge.
 
 The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk#license) has its own licensing and
 [trademark guidance](https://github.com/Offline-Protocol/offline-protocol-sdk/blob/main/TRADEMARKS.md).
