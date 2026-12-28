@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # The bridge in a container, on the official ROS 2 image.
 #
 #   docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy -t offline-protocol-ros2:jazzy .

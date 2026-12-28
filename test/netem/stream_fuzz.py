@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Hostile client for a bridge's TCP listen port, run from an attacker
 namespace. Prints one JSON line of counters when done.
 

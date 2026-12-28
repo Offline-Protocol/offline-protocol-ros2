@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Starts one bridge node.
 
     ros2 launch offline_protocol_ros2 bridge.launch.py config_file:=/etc/offline-protocol-ros2/robot1.yaml

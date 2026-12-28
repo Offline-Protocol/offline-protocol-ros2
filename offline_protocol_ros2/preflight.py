@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Checks a bridge configuration before the node is started.
 
 The launch files run :func:`preflight` first, so a mistake that would make

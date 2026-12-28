@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Reliable messages whose send the SDK refused.
 
 Found with the robot's state directory on a full disk

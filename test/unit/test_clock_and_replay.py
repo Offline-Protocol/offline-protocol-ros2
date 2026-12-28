@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Peer clock estimates, expiry adjustment, clock beacons, failure
 accounting and transient-local replay, with a fake mesh."""
 

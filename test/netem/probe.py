@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A remote-controlled ROS 2 probe for the network-impairment tests.
 
 Runs inside one machine's network namespace (``ip netns exec``), joins that

@@ -5,7 +5,14 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Identify first-party source files with the AGPL-3.0-only SPDX header.
+- Clarify the scope of support and trade restrictions in the README and issue templates.
+
 ### Fixed
+
+- Include the license text in the installed ROS 2 package and verify it in each new release archive.
 
 - Cancel pending engine startup on timeout. Close the SDK manager on
   startup errors so the bridge and identity command can reuse the stores.

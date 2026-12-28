@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bad configurations, a busy port, a wrong store key, and a state directory
 that is read-only or full, with the real bridge node in a network namespace.
 

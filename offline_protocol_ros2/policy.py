@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Rate limiting, bounded queues, ordering and echo suppression.
 
 Pure logic with an injected clock, so every rule here is unit tested without

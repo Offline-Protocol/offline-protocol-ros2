@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Over-rate reliable messages wait and are published at the receiving
 rate; latest messages over the rate are dropped."""
 

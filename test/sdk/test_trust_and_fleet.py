@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Who a bridge trusts, and more than two bridges, over real SDK links.
 
 No ROS: the publish callbacks are recorders, and a bridge's own local

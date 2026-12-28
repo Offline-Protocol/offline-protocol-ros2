@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two and three ROS 2 graphs in separate network namespaces, bridged only by
 the bridge nodes over the Offline Protocol stream, under impairment made
 with ``tc netem`` on the veth links between them.

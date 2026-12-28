@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """BridgeCore's inbound and outbound rules with a fake mesh (no SDK, no ROS)."""
 
 from offline_protocol_ros2.config import parse_config

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A Humble robot and a Jazzy operator station, bridged over the Offline
 Protocol stream.
 

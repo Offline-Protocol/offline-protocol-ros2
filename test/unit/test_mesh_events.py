@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """MeshLink's event filter, without starting the SDK."""
 
 from offline_protocol_ros2.config import parse_config

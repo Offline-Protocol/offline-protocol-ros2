@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The Offline Protocol side of the bridge.
 
 :class:`MeshLink` runs one SDK ``ProtocolManager`` on its own asyncio event

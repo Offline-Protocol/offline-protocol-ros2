@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two bridge cores over a real Offline Protocol link on loopback.
 
 No ROS here: the publish, validate and zero callbacks are recorders. This

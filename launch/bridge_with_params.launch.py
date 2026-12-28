@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Starts one bridge node from a ROS parameter file.
 
     ros2 launch offline_protocol_ros2 bridge_with_params.launch.py \

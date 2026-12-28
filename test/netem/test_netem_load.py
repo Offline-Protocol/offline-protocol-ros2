@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Large messages, many topics, floods, many local clients, QoS profiles
 and a hostile client on the bridge's TCP port, between graphs in separate
 network namespaces."""

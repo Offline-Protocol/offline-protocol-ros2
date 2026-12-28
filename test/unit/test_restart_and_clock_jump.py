@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Two bugs the network-impairment tests found, reproduced with a fake mesh
 and fake clocks.
 

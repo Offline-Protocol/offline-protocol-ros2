@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Mutated and hostile message content from a listed peer, over a real SDK
 link on loopback.
 

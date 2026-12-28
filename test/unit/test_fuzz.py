@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Generated and mutated input for every parser and every inbound path.
 
 Seeded, so a failure is reproducible: the case number and seed are in the

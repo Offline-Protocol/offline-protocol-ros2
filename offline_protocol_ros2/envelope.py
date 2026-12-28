@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The adapter's wire format, carried as the text content of an SDK message.
 
 The SDK's message API carries text, so a ROS message travels as one JSON

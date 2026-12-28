@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Soak: a robot and an operator bridged for ``OPROS2_SOAK_MINUTES`` (3 on
 every pull request, 25 or more in the Soak workflow) with a realistic mix of
 traffic over a lossy, delayed link and a 10 s outage every 2 minutes.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The bridge's rules, independent of ROS.
 
 :class:`BridgeCore` decides what crosses the mesh and what is published

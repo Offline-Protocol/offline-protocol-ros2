@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """``quickstart``: set up two bridges on one machine to try the adapter.
 
     ros2 run offline_protocol_ros2 quickstart --dir ~/opros2-demo

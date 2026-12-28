@@ -37,6 +37,8 @@ Each ROS graph runs a bridge node. A fleet operator can receive each robot’s p
 
 ## Integration assessment
 
+The bridge forwards configured topic data between ROS graphs. Review the [topic policies](docs/CONFIGURATION.md#topics) and validate message definitions on both peers before deploying a custom interface.
+
 Verify topic access, message definitions, rate limits and watchdog behavior on each target platform. CI covers isolated Humble and Jazzy graphs and simulated network faults. Physical robots and radio links require separate validation.
 
 [Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
@@ -417,6 +419,12 @@ artifact, and the fuzz tests at 20 times their case count.
 - **Technical issues** — Use [GitHub Issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) to report a reproducible problem. Include the adapter version, platform and sanitized configuration.
 - **Security reports** — Request a private reporting channel through [Offline Protocol](https://offlineprotocol.com). Keep credentials, network details and operational logs out of issue reports.
 - **Commercial licensing** — Contact [legal@offlineprotocol.com](mailto:legal@offlineprotocol.com) with the intended deployment and distribution model.
+
+## Support and trade compliance
+
+The public repository provides software **as is**. It includes no dedicated technical support, custom integration or hosted services. Offline Protocol does not provide those services to restricted parties, in restricted jurisdictions or for restricted end uses where applicable sanctions or export controls prohibit them.
+
+Use GitHub Issues for reproducible software defects and feature proposals. Share only synthetic examples. For U.S. guidance, consult [OFAC sanctions programs](https://ofac.treasury.gov/sanctions-programs-and-country-information) and [EAR Part 746](https://www.bis.gov/regulations/ear/746).
 
 ## Development
 

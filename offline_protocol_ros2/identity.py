@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """``identity``: create or read a bridge's mesh identity and print its address.
 
 Run it once on each machine before writing the peers section of the other

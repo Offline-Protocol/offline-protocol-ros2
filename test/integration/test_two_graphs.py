@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """End to end: two ROS 2 graphs that cannot see each other, bridged only
 through two bridge nodes over the Offline Protocol SDK.
 

@@ -386,6 +386,6 @@ second, so bridge only the smallest topics at low rates.
   well as its last minute of samples.
 - Keep your robot's own safety behaviour (command timeouts, e-stop) in place.
   The bridge is a communication path, not a safety system.
-- Decide your license: the bridge and the SDK are AGPL-3.0. If you ship them
+- Decide your license: the bridge and the SDK are AGPL-3.0-only. If you ship them
   inside a closed-source product, contact Offline Protocol for a commercial
   license (README, License section).

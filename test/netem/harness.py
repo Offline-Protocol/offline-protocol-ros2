@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Machines in Linux network namespaces, joined by a bridge, for the
 impairment tests.
 

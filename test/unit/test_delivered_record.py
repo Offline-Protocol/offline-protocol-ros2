@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """A receiving bridge that is killed forgets which reliable messages it has
 published, and the SDK can hand the last ones over again after the restart:
 test_kill_and_restart_each_side_mid_traffic saw ``K2:5`` published twice on

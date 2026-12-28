@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Which reliable messages this bridge has published, kept across restarts.
 
 The SDK can hand a reliable message over again after the receiving bridge

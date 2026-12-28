@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs the README quickstart exactly as written, with the ros2 CLI, and
 # checks that a String published in domain 11 arrives in domain 22 and a
 # Twist goes the other way. Used by CI inside the ROS 2 image.

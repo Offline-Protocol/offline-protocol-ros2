@@ -82,6 +82,7 @@ jobs:
           echo "PKG_NAME=$name" >> "$GITHUB_ENV"
           docker run --rm -v "$PWD/artifacts:/artifacts" opros2:${{ matrix.distro }} \
             bash -c "tar -C /ws -czf /artifacts/$name.tar.gz install"
+          tar -xOzf "artifacts/$name.tar.gz" install/offline_protocol_ros2/share/offline_protocol_ros2/LICENSE | cmp LICENSE -
           (cd artifacts && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - name: Install the tarball in a clean ROS 2 image and smoke test it
         run: |

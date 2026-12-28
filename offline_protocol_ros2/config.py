@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bridge configuration: loading, defaults and validation.
 
 This module has no ROS or SDK imports so it can be tested anywhere. The
