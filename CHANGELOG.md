@@ -7,6 +7,8 @@ semantic versioning.
 
 ### Fixed
 
+- Cancel pending engine startup on timeout. Close the SDK manager on
+  startup errors so the bridge and identity command can reuse the stores.
 - Hold reliable messages for subscriber discovery even when the mesh
   delivers them before startup finishes.
 - Keep the staleness watchdog armed if publishing a zero fails. The next
