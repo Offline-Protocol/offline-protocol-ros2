@@ -184,3 +184,20 @@ def test_inbound_order_without_a_clock_keeps_the_strict_rule():
     o = InboundOrder("latest")
     assert o.accept("7.aa", 1)[0]
     assert o.accept("3.bb", 1) == (False, "stale")
+
+
+def test_echo_capacity_also_bounds_repeated_identical_payloads():
+    e = EchoFilter(capacity=3)
+    for _ in range(100):
+        e.note_published("/t", b"x", 0.0)
+    assert sum(e.is_echo("/t", b"x", 0.1) for _ in range(100)) == 3
+
+
+def test_refreshing_a_payload_does_not_hide_an_expired_echo():
+    e = EchoFilter(ttl_s=1.0)
+    e.note_published("/t", b"x", 0.0)
+    e.note_published("/t", b"y", 0.5)
+    e.note_published("/t", b"x", 0.8)
+    assert e.is_echo("/t", b"x", 1.2)
+    assert not e.is_echo("/t", b"x", 1.2)
+    assert e.is_echo("/t", b"y", 1.2)

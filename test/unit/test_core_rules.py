@@ -310,3 +310,48 @@ def test_reliable_dedup_across_interleaved_sender_runs():
     m(A, env("/events", 2, type_=t, boot="1.aa", data=b"old2"))
     assert [d for _, d in published] == [b"old1", b"new1", b"old2", b"new2"]
     assert core.stats["in_duplicate"] == 2
+
+
+def test_failed_stop_does_not_disarm_watchdog(monkeypatch):
+    from unittest.mock import Mock
+
+    from offline_protocol_ros2 import core as core_module
+
+    # ROS pytest plugins replace the root logging handlers in the images.
+    report_failure = Mock()
+    monkeypatch.setattr(core_module.log, "exception", report_failure)
+    clock = Clock()
+    core, _, zeros = make(cfg=stale_cfg(), clock=clock)
+    publish = core._publish_zero
+
+    def fail(local, topic):
+        raise RuntimeError("temporary publisher failure")
+
+    core._publish_zero = fail
+    core.mesh.on_message(A, env("/cmd_vel", 1, type_="geometry_msgs/msg/Twist"))
+    core.mesh.on_link(A, False)
+    clock.t += 1
+    assert core.check_stale(clock.t) == []
+    assert core.topic_stats["/cmd_vel"].get("zero_publish_errors") == 2
+    report_failure.assert_called_once_with("publishing a zero on %s failed", "/alpha/cmd_vel")
+    clock.t += 60
+    assert core.check_stale(clock.t) == []
+    assert core.topic_stats["/cmd_vel"]["zero_publish_errors"] == 3
+    assert report_failure.call_count == 2
+    core._publish_zero = publish
+    assert core.check_stale(clock.t) == ["/alpha/cmd_vel"]
+    assert core.check_stale(clock.t) == []
+    assert zeros == ["/alpha/cmd_vel"]
+
+
+def test_failed_publication_cannot_hide_a_real_local_message():
+    core, _, _ = make()
+
+    def fail(local, topic, data):
+        raise RuntimeError("temporary publisher failure")
+
+    core._publish = fail
+    core.mesh.on_message(A, env("/team", 1, type_="std_msgs/msg/String", data=b"ready"))
+    assert core.stats["in_publish_error"] == 1
+    core.on_local("/team", b"ready")
+    assert {addr for addr, *_ in core.mesh.sent} == {A, B}

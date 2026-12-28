@@ -299,42 +299,56 @@ class EchoFilter:
     def __init__(self, ttl_s: float = 5.0, capacity: int = 4096) -> None:
         self.ttl_s = ttl_s
         self.capacity = capacity
-        self._entries: "OrderedDict[Tuple[str, bytes], List[float]]" = OrderedDict()
+        # Index each publication in time order, including identical ones.
+        # Grouping by digest alone lets a fresh copy hide expired copies.
+        self._entries: "OrderedDict[int, Tuple[float, Tuple[str, bytes]]]" = OrderedDict()
+        self._by_key: Dict[Tuple[str, bytes], Deque[int]] = {}
+        self._seq = 0
         self._lock = threading.Lock()
 
     @staticmethod
     def _digest(data: bytes) -> bytes:
         return hashlib.blake2b(data, digest_size=16).digest()
 
+    def _consume(self, key: Tuple[str, bytes]) -> None:
+        ids = self._by_key[key]
+        del self._entries[ids.popleft()]
+        if not ids:
+            del self._by_key[key]
+
     def _expire(self, now: float) -> None:
         while self._entries:
-            key, stamps = next(iter(self._entries.items()))
-            while stamps and now - stamps[0] > self.ttl_s:
-                stamps.pop(0)
-            if stamps:
+            stamp, key = next(iter(self._entries.values()))
+            if len(self._entries) <= self.capacity and now - stamp <= self.ttl_s:
                 break
-            self._entries.popitem(last=False)
-        while len(self._entries) > self.capacity:
-            self._entries.popitem(last=False)
+            self._consume(key)
 
-    def note_published(self, topic: str, data: bytes, now: float) -> None:
+    def note_published(self, topic: str, data: bytes, now: float) -> int:
         key = (topic, self._digest(data))
         with self._lock:
-            stamps = self._entries.pop(key, [])
-            stamps.append(now)
-            self._entries[key] = stamps
+            self._seq += 1
+            self._entries[self._seq] = (now, key)
+            self._by_key.setdefault(key, deque()).append(self._seq)
             self._expire(now)
+            return self._seq
+
+    def cancel_publication(self, seq: int) -> None:
+        """Undo the reservation if ROS rejected this publication."""
+        with self._lock:
+            entry = self._entries.pop(seq, None)
+            if entry is not None:
+                _, key = entry
+                self._by_key[key].remove(seq)
+                if not self._by_key[key]:
+                    del self._by_key[key]
 
     def is_echo(self, topic: str, data: bytes, now: float) -> bool:
         key = (topic, self._digest(data))
         with self._lock:
             self._expire(now)
-            stamps = self._entries.get(key)
-            if not stamps:
+            if key not in self._by_key:
                 return False
-            stamps.pop(0)
-            if not stamps:
-                del self._entries[key]
+            self._consume(key)
             return True
 
 
@@ -388,12 +402,13 @@ class ClockOffset:
     def peer_minus_local_ms(self, local_ms: Optional[float] = None) -> Optional[float]:
         """Positive when the peer's clock is ahead of ours; None before the
         first sample."""
-        if not self._samples:
+        samples = self._samples.copy()  # Status is read from the ROS thread.
+        if not samples:
             return None
         if local_ms is None:
-            return -min(s for _, s, _ in self._samples)
+            return -min(s for _, s, _ in samples)
         # Each sample's peer clock, relative to our steady clock, is
         # (our wall - steady at the time) - sample; the least delayed one
         # is the largest.
-        return max(w - s for _, s, w in self._samples) - local_ms
+        return max(w - s for _, s, w in samples) - local_ms
 

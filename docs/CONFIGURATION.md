@@ -99,7 +99,7 @@ A list. Only topics listed here cross, in the listed direction.
 | `delivery` | `latest`, `reliable` | `latest` | See below |
 | `max_rate_hz` | number | `10` | Outbound: most messages per second sent (token bucket, burst 1). Inbound: most accepted per second per peer (with 20 % slack and a burst of 3). 0.01 to 1000 |
 | `max_message_bytes` | integer | `65536` | Largest serialized message, checked on both sides. 1 to 190000 |
-| `ttl_ms` | integer | `5000` | `reliable` only: the SDK stops trying to deliver after this long. `0` sets no per-message expiry; the SDK's pending limit then applies, which the bridge sets to the largest `ttl_ms` of any reliable topic and at least 60 s |
+| `ttl_ms` | integer | `5000` | `reliable` only: the expiry runs from the first send attempt. Time waiting to retry a refused send counts toward this limit. `0` sets no per-message expiry; the SDK's pending limit then applies, which the bridge sets to the largest `ttl_ms` of any reliable topic and at least 60 s |
 | `queue_depth` | integer | `10` | `reliable` only: outbound messages held while waiting for the rate limit, oldest dropped when full. `0` means no queue: over-rate messages are dropped |
 | `priority` | `low`, `medium`, `high`, `critical` | `medium` | SDK message priority |
 | `validate` | bool | `true` | Inbound: check the bytes deserialize as `type` before publishing |
@@ -234,9 +234,10 @@ Counters added in 0.1.2:
 | `inbound` | `clock_beacons_sent`, `clock_beacons_received` | The small beacon each bridge sends a linked peer on link up and every 10 s (topic `/_opros2/clock`, never published to ROS) |
 | topic | `in_held_for_rate` | `reliable` messages that arrived faster than this bridge's `max_rate_hz` (a backlog after an outage) and waited instead of being dropped |
 | topic | `in_held_for_subscribers` | `reliable` messages that waited for a local subscriber after start (`startup_hold_s`) |
+| topic | `zero_publish_errors` | Failed attempts to publish a zero. An armed `stale_after_ms` watchdog retries on subsequent checks while the topic remains stale. Link loss alone triggers one attempt |
 | topic | `in_held_now` | Messages waiting right now |
 | topic | `replayed_on_link_up` | Transient-local envelopes sent again to a peer whose link came up |
 | topic | `ttl_moved_for_peer_clock` | Sends whose expiry was moved because the peer's clock is ahead |
-| topic | `send_failed_kept`, `send_failed_waiting`, `resent`, `send_failed_dropped` | `reliable` messages the SDK refused to take (for example, its store is on a full disk): kept to try again every second, kept now, accepted on a later try, and dropped because more than `queue_depth` (at least 64) were kept or their `ttl_ms` passed |
+| topic | `send_failed_kept`, `send_failed_waiting`, `resent`, `send_failed_dropped` | `reliable` messages the SDK refused to take (for example, its store is on a full disk): kept to try again every second, kept now, accepted on a later try, and dropped because more than `queue_depth` (64 when `queue_depth` is zero) were kept or their `ttl_ms` passed |
 | `mesh` | `last_send_error` | The SDK's message for the last refused send, with the likely cause when the state directory is full or not writable; `null` if none |
 | topic | `expired_undelivered`, `failed_undelivered` | `reliable` messages the SDK gave up on (expired, or another reason such as its outbox being full) |

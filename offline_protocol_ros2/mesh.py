@@ -139,6 +139,7 @@ class MeshLink:
         self._start_error: Optional[BaseException] = None
         self._stop_requested: Optional[asyncio.Event] = None
         self._main_task: Optional[asyncio.Task] = None
+        self._starting = False  # Only read and written on the mesh loop.
         self._stopping = False
         #: The exception that ended the event loop after start-up, if any.
         self.failure: Optional[BaseException] = None
@@ -172,6 +173,7 @@ class MeshLink:
         self._thread = threading.Thread(target=self._run, name="offline-protocol-mesh", daemon=True)
         self._thread.start()
         if not self._ready.wait(timeout):
+            self.stop(timeout=0)
             raise RuntimeError("the Offline Protocol engine did not start in time")
         if self._start_error is not None:
             raise self._start_error
@@ -193,12 +195,22 @@ class MeshLink:
     def stop(self, timeout: float = 20.0) -> None:
         self._stopping = True
         loop = self._loop
-        if loop is None or self._stop_requested is None:
-            return
-        if loop.is_running():
-            loop.call_soon_threadsafe(self._stop_requested.set)
-        if self._thread is not None:
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self._request_stop)
+            except RuntimeError:
+                pass  # The loop closed between is_running and scheduling.
+        if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout)
+
+    def _request_stop(self) -> None:
+        if self._stop_requested is None or self._stop_requested.is_set():
+            return
+        self._stop_requested.set()
+        # During startup the engine may be awaiting a transport indefinitely.
+        # Cancel that wait, but never interrupt the manager's close().
+        if self._starting and self._main_task is not None:
+            self._main_task.cancel()
 
     def _run(self) -> None:
         loop = asyncio.new_event_loop()
@@ -225,6 +237,8 @@ class MeshLink:
     async def _main(self) -> None:
         ProtocolManager, *_ = _sdk()
         self._stop_requested = asyncio.Event()
+        if self._stopping:
+            raise RuntimeError("engine startup was stopped")
         state = Path(self.cfg.state_dir)
         (state / "mls").mkdir(parents=True, exist_ok=True)
         (state / "state").mkdir(parents=True, exist_ok=True)
@@ -240,8 +254,11 @@ class MeshLink:
             state_root=state / "state",
         )
         self._pm = pm
-        await pm.start()
         try:
+            if self._stopping:
+                raise RuntimeError("engine startup was stopped")
+            self._starting = True
+            await pm.start()
             lan = self.cfg.transport.lan
             if pm.peer_stream is not None:
                 peers: List[str] = []
@@ -265,6 +282,7 @@ class MeshLink:
                 await pm.ble.start()
             if pm.ble_peripheral is not None:
                 await pm.ble_peripheral.start()
+            self._starting = False
             self.address = pm.local_address
             self._ready.set()
             watcher = asyncio.ensure_future(self._watch_links())
@@ -273,6 +291,7 @@ class MeshLink:
             finally:
                 watcher.cancel()
         finally:
+            self._starting = False
             try:
                 await pm.close()
             except Exception:

@@ -42,8 +42,8 @@ async def _address(cfg) -> str:
         mls_root=state / "mls",
         state_root=state / "state",
     )
-    await pm.start()
     try:
+        await pm.start()
         return pm.local_address
     finally:
         await pm.close()

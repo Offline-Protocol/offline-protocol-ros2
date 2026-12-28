@@ -317,3 +317,32 @@ def test_missing_store_key_is_reported(capsys, monkeypatch, tmp_path):
     path.write_text(yaml.safe_dump(cfg))
     assert identity_main(["--config", str(path)]) == 2
     assert "OPROS2_KEY_MISSING is not set" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("which", ["bridge", "identity"])
+def test_partial_start_releases_the_state_directory(which, monkeypatch, tmp_path):
+    import asyncio
+
+    from offline_protocol_sdk import ProtocolManager
+
+    from offline_protocol_ros2.identity import _address
+
+    monkeypatch.setenv("OPROS2_KEY_REOPEN", secrets.token_hex(32))
+    cfg = parse_config(base("reopen", str(tmp_path), free_port(), "OPROS2_KEY_REOPEN"))
+    original = ProtocolManager.start
+    managers = []
+
+    async def fail_after_start(manager):
+        await original(manager)
+        managers.append(manager)  # A retained reference must not keep the store locked.
+        raise RuntimeError("simulated startup failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(ProtocolManager, "start", fail_after_start)
+        with pytest.raises(RuntimeError, match="simulated startup failure"):
+            if which == "bridge":
+                MeshLink(cfg, on_message=lambda *a: None).start()
+            else:
+                asyncio.run(_address(cfg))
+    assert managers
+    assert asyncio.run(_address(cfg))

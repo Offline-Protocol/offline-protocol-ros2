@@ -98,3 +98,48 @@ def test_send_failures_are_logged_once_a_minute_and_shown_in_the_status(monkeypa
     clock[0] += 60
     link.send(A, "x", delivery="reliable")
     assert len(lines) == 2 and "500 failed since the last report" in lines[1], lines
+
+
+def test_start_timeout_cancels_pending_start_and_closes_manager(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    import pytest
+
+    from offline_protocol_ros2 import mesh as module
+
+    entered = threading.Event()
+    closed = threading.Event()
+
+    class Manager:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def start(self):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def close(self):
+            closed.set()
+
+    monkeypatch.setattr(module, "_sdk", lambda: (Manager,))
+    monkeypatch.setattr(module, "protocol_config", lambda *args: None)
+    cfg = parse_config(dict(CFG, bridge={"name": "me", "state_dir": str(tmp_path)}))
+    monkeypatch.setenv(cfg.store_key_env, "01" * 32)
+    link = MeshLink(cfg, on_message=lambda *a: None)
+
+    def timeout_during_start(timeout):
+        assert entered.wait(5)
+        return False
+
+    monkeypatch.setattr(link._ready, "wait", timeout_during_start)
+    try:
+        with pytest.raises(RuntimeError, match="did not start in time"):
+            link.start()
+        link._thread.join(2)
+        assert not link._thread.is_alive()
+        assert closed.is_set()
+    finally:
+        if link._thread.is_alive():
+            link._loop.call_soon_threadsafe(link._main_task.cancel)
+            link._thread.join(5)
