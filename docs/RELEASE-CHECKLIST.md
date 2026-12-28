@@ -14,6 +14,7 @@ every item under "Before public distribution" is done.
 - [ ] Measured numbers in the README still match the latest CI logs (`NETEM` and `CROSSDISTRO` lines)
 - [ ] Tag `vX.Y.Z` on that commit and push the tag; the `release` job in `CI` builds the artifacts and creates the GitHub Release with the CHANGELOG section as notes
 - [ ] Check the release lists four install tarballs, the source tarball and a `.sha256` for each
+- [ ] Check that the README release badge, download links, package examples and SDK badge match this release.
 - [ ] README "What is tested" still matches what CI runs
 
 ## Before public distribution

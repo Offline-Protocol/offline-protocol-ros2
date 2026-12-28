@@ -1,26 +1,33 @@
-# offline_protocol_ros2
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-white.png">
+    <img src="https://raw.githubusercontent.com/Offline-Protocol/offline-protocol-sdk/0f8df3f605ef7780cda600639d70e7d3983f92fc/docs/assets/logo-black.png" width="120" alt="Offline Protocol logo">
+  </picture>
+</p>
 
-Share selected ROS 2 topics between robots, or between a robot and an
-operator station, when they have no shared network to run DDS over, or when
-the link they have is too slow and unreliable for DDS discovery traffic.
+# Offline Protocol ROS 2 Bridge
 
-The bridge is a ROS 2 node. On each machine it subscribes to the topics you
-list, sends them over the Offline Protocol mesh (end-to-end encrypted, store
-and forward, LAN peer streams, Bluetooth LE or an internet relay when one is
-available), and republishes them on the other side. Your robots keep their
-own DDS or Zenoh setup; only what you allow crosses, at the rate and size you
-allow.
+> Share selected topics between independent ROS 2 graphs without extending DDS discovery across the link.
 
-It is for robotics and field teams who need, for example:
+[![CI on main](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml?query=branch%3Amain)
+[![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-0969da.svg)](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
+[![SDK 0.36.0](https://img.shields.io/badge/SDK-0.36.0-036672.svg)](https://github.com/Offline-Protocol/offline-protocol-sdk/releases/tag/v0.36.0)
+[![license AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](#license)
+[![ROS 2 Humble | Jazzy](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy-lightgrey.svg)](#install)
 
-- an operator laptop to see a robot's pose, battery and events, and send it
-  velocity commands, over a radio link that cannot carry DDS;
-- a few robots to share a small coordination topic with no infrastructure;
-- a robot that leaves and returns to a base station to deliver its event
-  log when it gets back, without a backlog of stale positions.
+[**Quickstart**](#quickstart-about-10-minutes-one-machine) · [Install](#install) · [Configuration](#configuration-summary) · [Examples](config) · [Security](#security-model) · [Limits](#limits) · [Tests](#what-is-tested) · [Documentation](#documentation)
 
-Supports ROS 2 Humble (Ubuntu 22.04) and Jazzy (Ubuntu 24.04) on x86_64 and
-arm64. Built on `offline-protocol-sdk` 0.36.0 (Python).
+## Features
+
+Run an `offline_protocol_ros2` bridge node on each robot or operator station.
+Each node subscribes locally and republishes selected messages received
+over the encrypted [Offline Protocol mesh](https://github.com/Offline-Protocol/offline-protocol-sdk).
+
+- **Select topics per peer.** Configure direction, message type, namespace, size and rate in YAML.
+- **Choose delivery per topic.** Keep only the latest pose or queue reliable events across a disconnection.
+- **Keep local graphs independent.** Use Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04, on x86_64 or arm64. Services, actions and parameters stay local.
+
+> **Before deployment**, restrict the peer-stream listener to trusted peers. The [security model](#security-model) explains the SDK 0.36.0 connection stall and the tested firewall rules.
 
 ## How it works
 
@@ -58,10 +65,10 @@ in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 This runs two isolated ROS graphs on one machine (domains 11 and 22, discovery
 limited to localhost) and joins them only through two bridges.
 
-You need ROS 2 Humble or Jazzy installed and sourced. The repository is
-private for now: cloning it needs a GitHub account with access to the
-Offline-Protocol organization. Without access, use a release tarball from
-someone who has it (see Install).
+Start with ROS 2 Humble or Jazzy installed and sourced. Cloning this
+repository or downloading [release archives](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
+requires a GitHub account with repository access. For a prebuilt package,
+see [Install](#install).
 
 ```bash
 # 1. The SDK and colcon (Ubuntu 24.04 needs the first line; it is harmless
@@ -143,9 +150,9 @@ launch files, systemd, containers and several deployment recipes.
 | Release tarball | Unpack `offline-protocol-ros2-<version>-<distro>-linux-<arch>.tar.gz` into `/opt/offline_protocol_ros2` and `source /opt/offline_protocol_ros2/install/setup.bash` | Built in CI for Humble and Jazzy on x86_64 and aarch64, and installed into a clean ROS image as a check |
 | Container | `docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy .`; see `docker/compose.example.yaml` | CI runs the whole test suite inside this image |
 
-The SDK always comes from PyPI: `pip3 install offline-protocol-sdk==0.36.0`
+Install the SDK from PyPI with `pip3 install offline-protocol-sdk==0.36.0`
 (Linux x86_64 and aarch64 with glibc 2.34 or newer, macOS arm64). Add the
-`lan` extra (`'offline-protocol-sdk[lan]'`) for DNS-SD discovery.
+`lan` extra (`'offline-protocol-sdk[lan]==0.36.0'`) for DNS-SD discovery.
 
 ## Configuration summary
 
@@ -311,6 +318,8 @@ file at start-up and names the key that is wrong.
 
 ## What is tested
 
+[![Soak on main](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/soak.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/soak.yml?query=branch%3Amain)
+
 All of it runs in GitHub Actions, workflow **CI** (`.github/workflows/ci.yml`),
 on every pull request and on `main`.
 
@@ -358,21 +367,33 @@ artifact, and the fuzz tests at 20 times their case count.
   by hand; the bridge node needs ROS 2, which was not installed).
 - Services, actions and parameters: not supported in 0.1.x.
 
-## License
-
-AGPL-3.0-only (see [LICENSE](LICENSE)), the same as the Offline Protocol SDK
-it builds on. If you cannot meet the AGPL-3.0 obligations, for example in a
-closed-source product, a commercial license is available from Offline
-Protocol: https://offlineprotocol.com (legal@offlineprotocol.com).
-
-The SDK contains encryption software; check the export and import rules that
-apply to you before shipping it in a product.
-
 ## Documentation
 
-- [docs/INTEGRATION.md](docs/INTEGRATION.md): step by step into a real robot, with deployment recipes
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every option, the status topic
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): message flow, dedup, rate limiting, failure handling, why Python
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): symptoms, causes and fixes
-- [docs/SDK-ASKS.md](docs/SDK-ASKS.md): gaps in the SDK the adapter works around
-- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md)
+| Guide | What it covers |
+|---|---|
+| [Integration](docs/INTEGRATION.md) | Robot and operator setups, launch files and containers |
+| [Configuration](docs/CONFIGURATION.md) | Topic rules, QoS, watchdogs and status counters |
+| [Architecture](docs/ARCHITECTURE.md) | Message flow, loop prevention and restart behavior |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
+| [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
+
+## Development and support
+
+- Start with [CONTRIBUTING.md](CONTRIBUTING.md) to build `offline_protocol_ros2` and run the tests.
+- Compare the [changelog](CHANGELOG.md) with the [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases). Repository access is required.
+- Use [repository issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) for bugs and feature requests. Report security concerns privately through [Offline Protocol](https://offlineprotocol.com).
+- For general SDK questions, visit the [SDK community](https://github.com/Offline-Protocol/offline-protocol-sdk#community). Keep private configurations, logs and credentials out of public channels.
+
+## License
+
+Copyright © Offline Protocol, Inc.
+
+This adapter is available under the **GNU Affero General Public License v3.0 only**
+([`AGPL-3.0-only`](LICENSE)). For a commercial license covering this adapter,
+contact [Offline Protocol](mailto:legal@offlineprotocol.com).
+
+The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk#license) has its own licensing and
+[trademark guidance](https://github.com/Offline-Protocol/offline-protocol-sdk/blob/main/TRADEMARKS.md).
+
+The SDK contains encryption software. Check the export and import rules that
+apply to you before shipping it in a product.
