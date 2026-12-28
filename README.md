@@ -7,16 +7,17 @@
 
 # Offline Protocol ROS 2 Bridge
 
-> Share selected topics between independent ROS 2 graphs without extending DDS discovery across the link.
+> Share selected ROS 2 topics between robots and operator stations while keeping DDS discovery local.
 
 [![CI](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Offline-Protocol/offline-protocol-ros2/actions/workflows/ci.yml?query=branch%3Amain)
 [![release v0.1.2](https://img.shields.io/badge/release-v0.1.2-orange.svg?logo=github)](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
 [![Python SDK v0.36.0](https://img.shields.io/badge/Python%20SDK-v0.36.0-orange.svg?logo=pypi)](https://pypi.org/project/offline-protocol-sdk/0.36.0/)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only%20or%20Commercial-blue.svg)](#license)
 [![Platforms](https://img.shields.io/badge/platforms-ROS%202%20Humble%20%7C%20Jazzy-lightgrey.svg)](#install)
-[![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/9TQGrxaPJk)
 
-**Dual-licensed.** Use the bridge under [AGPL-3.0-only](LICENSE) or [request a commercial license](mailto:legal@offlineprotocol.com) from Offline Protocol. See [License](#license) for details.
+Each ROS graph runs a bridge node. A fleet operator can receive each robot’s pose under a separate namespace and share selected events across the fleet. Per-topic policies restrict message size, publication rate and permitted peers.
+
+**Licensing** — [AGPL-3.0-only](LICENSE) or a [commercial agreement](#license) with Offline Protocol, Inc.
 
 ## Features
 
@@ -34,6 +35,12 @@
 
 > **Before deployment**, restrict the peer-stream listener to trusted peers. See the [firewall guidance](#security-model) for the SDK 0.36.0 connection stall. The bridge carries topics only. Services, actions and parameters stay local.
 
+## Integration assessment
+
+Verify topic access, message definitions, rate limits and watchdog behavior on each target platform. CI covers isolated Humble and Jazzy graphs and simulated network faults. Physical robots and radio links require separate validation.
+
+[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
+
 ## Install
 
 | Option | How | Notes |
@@ -48,8 +55,7 @@ Install the SDK from PyPI with `pip3 install offline-protocol-sdk==0.36.0`
 
 ## Quick Start
 
-**Allow about 10 minutes.** This runs two isolated ROS graphs on one machine (domains 11 and 22, discovery
-limited to localhost) and joins them only through two bridges.
+**Local evaluation · 10 minutes.** Run two ROS graphs in domains 11 and 22 on one host with discovery limited to localhost. Verify that a selected topic crosses the bridge and that the watchdog publishes a zero Twist when updates stop.
 
 Start with ROS 2 Humble or Jazzy installed and sourced. Cloning this
 repository or downloading [release archives](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
@@ -145,11 +151,11 @@ The executable list includes `bridge`, `identity` and `quickstart`. See the [int
 ```mermaid
 flowchart LR
   subgraph A["Robot A: its own ROS graph"]
-    a1["your nodes"] -->|"/pose, /events"| ba["bridge node"]
+    a1["Robot nodes"] -->|"/pose, /events"| ba["bridge node"]
     ba -->|"/cmd_vel"| a1
   end
   subgraph B["Operator station: its own ROS graph"]
-    bb["bridge node"] -->|"/robot_a/pose, /robot_a/events"| b1["your nodes"]
+    bb["bridge node"] -->|"/robot_a/pose, /robot_a/events"| b1["Operator nodes"]
     b1 -->|"/cmd_vel"| bb
   end
   ba <-->|"Offline Protocol: MLS-encrypted messages<br/>LAN peer stream, Bluetooth LE or relay"| bb
@@ -231,8 +237,8 @@ file at start-up and names the key that is wrong.
   unlisted identities are dropped. DNS-SD advertising is off by default. Set
   `listen_host` to the mesh or radio interface to keep the port off other
   networks. A side that only dials out can set `listen_port: null` and
-  listen on nothing.
-- **Known issue: the listen port can be used to slow the bridge.** Garbage,
+  disable its listener.
+- **Peer-stream listener exposure.** Invalid input,
   malformed frames, idle connections and connection churn do not disturb
   it (tested). But a device that sends complete first frames of tens of KiB
   to 1 MiB makes the SDK spend about 1.3 s of CPU on each 1 MiB frame on its
@@ -400,17 +406,17 @@ artifact, and the fuzz tests at 20 times their case count.
 | [Architecture](docs/ARCHITECTURE.md) | Message flow, loop prevention and restart behavior |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
 | [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
-| [Example configurations](config) | Starting points for local trials and deployment |
+| [Example configurations](config) | Reference configurations for evaluation and deployment |
 | [Security model](#security-model) | Peer identity, trust and network exposure |
 | [Test results](#what-is-tested) | CI coverage, [limits](#limits) and [untested scenarios](#not-yet-tested) |
 | [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases) |
 
-## Community
+## Integration and support
 
-Join the [developer Discord](https://discord.gg/9TQGrxaPJk) for general SDK questions.
-Use [GitHub issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) for bridge bugs and feature requests.
-Report security concerns privately through [Offline Protocol](https://offlineprotocol.com).
-Keep private logs, configurations and credentials out of public channels.
+- **Deployment planning** — Review the [integration guide](docs/INTEGRATION.md), [security model](#security-model) and [operating limits](#limits).
+- **Technical issues** — Use [GitHub Issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) to report a reproducible problem. Include the adapter version, platform and sanitized configuration.
+- **Security reports** — Request a private reporting channel through [Offline Protocol](https://offlineprotocol.com). Keep credentials, network details and operational logs out of issue reports.
+- **Commercial licensing** — Contact [legal@offlineprotocol.com](mailto:legal@offlineprotocol.com) with the intended deployment and distribution model.
 
 ## Development
 
@@ -438,5 +444,4 @@ The bridge is **dual-licensed**.
 The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk#license) has its own licensing and
 [trademark guidance](https://github.com/Offline-Protocol/offline-protocol-sdk/blob/main/TRADEMARKS.md).
 
-The SDK contains encryption software. Check the export and import rules that
-apply to you before shipping it in a product.
+The SDK includes encryption software. Review applicable export and import requirements before distributing a product that includes the SDK.
