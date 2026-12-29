@@ -59,9 +59,8 @@ Install the SDK from PyPI with `pip3 install offline-protocol-sdk==0.36.0`
 
 **Local evaluation · 10 minutes.** Run two ROS graphs in domains 11 and 22 on one host with discovery limited to localhost. Verify that a selected topic crosses the bridge and that the watchdog publishes a zero Twist when updates stop.
 
-Start with ROS 2 Humble or Jazzy installed and sourced. Cloning this
-repository or downloading [release archives](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2)
-requires a GitHub account with repository access. For a prebuilt package,
+Start with ROS 2 Humble or Jazzy installed and sourced. For a prebuilt
+package from the [release](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2),
 see [Install](#install).
 
 ```bash
