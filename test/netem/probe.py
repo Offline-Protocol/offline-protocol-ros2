@@ -23,7 +23,7 @@ import time
 import traceback
 
 import rclpy
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rosidl_runtime_py.utilities import get_message
 
@@ -114,7 +114,14 @@ class Probe:
     def __init__(self) -> None:
         rclpy.init()
         self.node = rclpy.create_node("netem_probe")
-        self.exe = MultiThreadedExecutor(num_threads=4)
+        # One executor thread. With rclpy's MultiThreadedExecutor on Jazzy
+        # the executor threads held the GIL for up to a second at a time, so
+        # the publishing threads below fell behind and then sent their
+        # backlog at once; a `latest` topic rightly keeps only the newest of
+        # such a burst, which showed up as Twist commands "lost" on a clean
+        # link (60 to 96 of 100 on Jazzy, 98 to 100 on Humble). The callbacks
+        # here only record what arrived, so one thread is enough.
+        self.exe = SingleThreadedExecutor()
         self.exe.add_node(self.node)
         self.lock = threading.Lock()
         self.subs = {}
