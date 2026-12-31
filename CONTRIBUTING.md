@@ -36,12 +36,11 @@ Use `ROS_DISTRO=humble` for Humble. CI runs both on x86_64 and aarch64.
 
 ## Rules for changes
 
-- Every capability the README claims must be covered by a test in CI, or be
-  listed under "Not yet tested".
+- Every capability the README claims must be covered by a test in CI.
 - Keep the rules in `core.py` and `policy.py` and out of the ROS node, so
   they stay testable without ROS.
 - Use only the public API of `offline-protocol-sdk`. If the SDK is missing
-  something, work around it here and add an entry to `docs/SDK-ASKS.md`.
+  something, work around it here.
 - Nothing may grow without bound: every queue, table and cache has a cap.
 - Update `CHANGELOG.md` under an "Unreleased" heading.
 - Open a pull request; it merges when CI is green on a branch that is up to

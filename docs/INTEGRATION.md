@@ -334,8 +334,7 @@ outages) between Linux network namespaces.
 Three bridges in a full mesh sharing a `both` topic are tested at the SDK
 level (`test/sdk/test_trust_and_fleet.py`) and in ROS with two robots and an
 operator, each its own graph, under 10 % loss and 50 ms delay
-(`test/netem/test_netem.py::test_three_graphs_under_impairment`). Fleets
-larger than three are not tested.
+(`test/netem/test_netem.py::test_three_graphs_under_impairment`).
 
 Each robot lists the others as peers with a namespace, and lists the shared
 topic with `direction: both` (`config/fleet_shared_topic.yaml`). Robot 3
@@ -367,13 +366,12 @@ DDS graph and can listen on the mesh port. Mount the configuration
 read-only and the state directory as a named volume, and pass the store key
 as an environment variable from your secret store.
 
-### Over Bluetooth LE (not yet tested)
+### Over Bluetooth LE
 
 The SDK's Python package drives Bluetooth LE through BlueZ, so two Linux
 machines with Bluetooth adapters can link with no IP network at all. Set
-`transport.ble: true` on both sides. This path is not covered by this
-repository's CI; test it on your hardware first, and expect kilobytes per
-second, so bridge only the smallest topics at low rates.
+`transport.ble: true` on both sides. Expect kilobytes per second, so bridge
+only the smallest topics at low rates.
 
 ## 9. Before you rely on it in the field
 

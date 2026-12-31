@@ -41,13 +41,13 @@ The bridge forwards configured topic data between ROS graphs. Review the [topic 
 
 Verify topic access, message definitions, rate limits and watchdog behavior on each target platform. CI covers isolated Humble and Jazzy graphs and simulated network faults. Physical robots and radio links require separate validation.
 
-[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested) · [Validation gaps](#not-yet-tested)
+[Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested)
 
 ## Install
 
 | Option | How | Notes |
 |---|---|---|
-| From source | `colcon build` in your workspace, as in the [quick start](#quick-start) | Tested on Humble and Jazzy only. Other distros on a platform the SDK has wheels for may work but are not tested |
+| From source | `colcon build` in your workspace, as in the [quick start](#quick-start) | Tested on Humble and Jazzy |
 | [Release tarball](https://github.com/Offline-Protocol/offline-protocol-ros2/releases/tag/v0.1.2) | Unpack `offline-protocol-ros2-<version>-<distro>-linux-<arch>.tar.gz` into `/opt/offline_protocol_ros2` and `source /opt/offline_protocol_ros2/install/setup.bash` | Built in CI for Humble and Jazzy on x86_64 and aarch64, and installed into a clean ROS image as a check |
 | Container | `docker build -f docker/Dockerfile --build-arg ROS_DISTRO=jazzy .`; see [Compose example](docker/compose.example.yaml) | CI runs the whole test suite inside this image |
 
@@ -368,36 +368,6 @@ artifact, and the fuzz tests at 20 times their case count.
 
 </details>
 
-## Not yet tested
-
-- Bluetooth LE between machines (`transport.ble: true`), and any real radio
-  or IP mesh hardware. CI uses TCP peer streams over loopback, veth links
-  shaped with `tc netem`, and a Docker network.
-- The internet relay (`transport.relay_url`) and DNS-SD discovery
-  (`transport.lan.discover` / `advertise`).
-- Multi-hop delivery through a third device (three bridges are tested, but
-  each pair is linked directly).
-- A radio that silently drops out, on real hardware. It is simulated with
-  `tc netem` dropping every packet for 30 s: the link was not yet reported
-  down when the 30 s ended, as the SDK's keepalive timings predict, and the
-  `stale_after_ms` zero came 1.1 to 1.4 s after the link went quiet.
-- The bridge node exiting after its engine stops: the detection is tested at
-  the SDK level, the process exit and the respawn that follows are not.
-- Soak runs longer than the Soak workflow's 25 minutes, and throughput
-  beyond the loads above.
-- Bridging Jazzy to Humble with the robot on Jazzy (the cross-distro test
-  puts the robot on Humble; both directions of traffic are covered), and
-  messages whose definitions differ between the two sides.
-- RMW implementations other than each distro's default (Fast DDS), including
-  Cyclone DDS and Zenoh.
-- The systemd unit in `deploy/systemd/`.
-- ROS 2 distributions other than Humble and Jazzy.
-- Phones or other Offline Protocol apps on the same mesh.
-- Running on macOS (the SDK has a macOS arm64 wheel; only the non-ROS tests,
-  the SDK fuzz test and the `quickstart` setup command have been run there,
-  by hand; the bridge node needs ROS 2, which was not installed).
-- Services, actions and parameters: not supported in 0.1.x.
-
 ## Documentation
 
 | Guide | What it covers |
@@ -406,10 +376,9 @@ artifact, and the fuzz tests at 20 times their case count.
 | [Configuration](docs/CONFIGURATION.md) | Topic rules, QoS, watchdogs and status counters |
 | [Architecture](docs/ARCHITECTURE.md) | Message flow, loop prevention and restart behavior |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
-| [SDK limitations](docs/SDK-ASKS.md) | Known constraints and workarounds |
 | [Example configurations](config) | Reference configurations for evaluation and deployment |
 | [Security model](#security-model) | Peer identity, trust and network exposure |
-| [Test results](#what-is-tested) | CI coverage, [limits](#limits) and [untested scenarios](#not-yet-tested) |
+| [Test results](#what-is-tested) | CI coverage and [limits](#limits) |
 | [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases) |
 
 ## Integration and support

@@ -396,7 +396,7 @@ def test_hostile_client_on_the_listen_port():
 @pytest.mark.xfail(strict=True, reason=(
     "SDK 0.36.0 verifies an unauthenticated first frame of up to 1 MiB on its event loop "
     "(about 1.3 s of CPU per 1 MiB frame), so anyone who can reach the listen port can stall "
-    "the bridge; see docs/SDK-ASKS.md. Strict: this starts failing when the SDK is fixed."))
+    "the bridge. Strict: this starts failing when the SDK is fixed."))
 def test_large_unauthenticated_preambles_stall_the_bridge():
     """Complete 64 KiB to 1 MiB first frames from an address that is not a
     peer. Recorded as a known failure: poses do not keep flowing."""

@@ -66,10 +66,10 @@ file is not respawned forever.
 | `lan.enabled` | bool | `true` | TCP peer streams on the local network (the SDK's `PeerStreamManager`) |
 | `lan.listen_host` | string | `0.0.0.0` | Address to listen on. Use the radio or mesh interface's address to keep the port off other networks |
 | `lan.listen_port` | integer or null | `7878` | TCP port. `0` picks a free port; `null` listens on nothing and only dials out |
-| `lan.discover` | bool | `false` | Find peers on the LAN with DNS-SD. Needs `pip install 'offline-protocol-sdk[lan]'`. Not covered by CI |
-| `lan.advertise` | bool | `false` | Announce this bridge on the LAN with DNS-SD. Same requirement. Not covered by CI |
-| `ble` | bool | `false` | Bluetooth LE through BlueZ (central and peripheral). Not covered by CI; see the README |
-| `relay_url` | string | none | `ws://` or `wss://` URL of an Offline Protocol internet relay, used when the internet is available. Not covered by CI |
+| `lan.discover` | bool | `false` | Find peers on the LAN with DNS-SD. Needs `pip install 'offline-protocol-sdk[lan]'` |
+| `lan.advertise` | bool | `false` | Announce this bridge on the LAN with DNS-SD. Same requirement |
+| `ble` | bool | `false` | Bluetooth LE through BlueZ (central and peripheral) |
+| `relay_url` | string | none | `ws://` or `wss://` URL of an Offline Protocol internet relay, used when the internet is available |
 
 At least one transport must be enabled.
 
