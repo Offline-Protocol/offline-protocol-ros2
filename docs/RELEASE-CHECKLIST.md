@@ -35,13 +35,18 @@ every item under "Before public distribution" is done.
 
 ### Approval
 
-- [ ] Founder approval to make the repository public and to publish
-- [ ] Public copy reviewed (README and docs): no customer or prospect names, no internal status, plain claims backed by "What is tested"
+- [x] Founder approval to make the repository public and to publish (December 2026)
+- [x] Public copy reviewed (README and docs): no customer or prospect names, no internal status, plain claims backed by "What is tested"
 
-### Publishing steps (only after the above)
+### Publishing state
 
-- [ ] Make the GitHub repository public (or mirror it to a public repository) and re-run CI there
-- [ ] ROS index: add the repository to `ros/rosdistro` for Humble and Jazzy (`distribution.yaml`, source and doc entries) and release with `bloom-release` into a `-release` repository. The SDK needs a rosdep key first: propose `python3-offline-protocol-sdk-pip` (pip key) in `rosdep/python.yaml`, then add it to `package.xml` as an `exec_depend`
-- [ ] Container image: publish `ghcr.io/offline-protocol/offline-protocol-ros2:<version>-<distro>` for linux/amd64 and linux/arm64 with provenance and an SBOM, matching how the SDK publishes `offline-protocol-service`
-- [ ] Optional: Debian packages built with `bloom-generate rosdebian` attached to the release, for apt installs without a ROS buildfarm
-- [ ] Docs: link from the Offline Protocol documentation site and the CLI registry only after the steps above, in their own repositories' review process
+- [x] The GitHub repository is public and CI runs there
+- [x] ROS index: doc entries for Humble and Jazzy in `ros/rosdistro` (`distribution.yaml`, tracking `main`), merged in ros/rosdistro#56530 on 2026-12-29. The package page on index.ros.org appears after the index's next rebuild
+- [x] Docs: the Offline Protocol documentation site, Learning Center and CLI registry link to this repository
+- Not possible today: a binary release with `bloom-release` (and so `apt install ros-<distro>-...`). rosdistro does not release packages that depend on pip keys, and the SDK is published on PyPI only. Revisit if the SDK ships as a Debian package or a rosdep system key exists for it
+- [ ] Not yet set up: container image `ghcr.io/offline-protocol/offline-protocol-ros2:<version>-<distro>` for linux/amd64 and linux/arm64 with provenance and an SBOM
+- [ ] Optional, not yet set up: Debian packages built with `bloom-generate rosdebian` attached to the release, for apt installs without a ROS buildfarm
+
+### Every release
+
+- [ ] Change the doc entries in `ros/rosdistro` only if the repository URL or default branch changes (they track `main`)
