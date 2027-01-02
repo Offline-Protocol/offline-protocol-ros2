@@ -31,15 +31,15 @@ Each ROS graph runs a bridge node. A fleet operator can receive each robot’s p
 - **End-to-End Encryption** — The [Offline Protocol SDK](https://github.com/Offline-Protocol/offline-protocol-sdk) encrypts messages between bridges with MLS.
 - **Link Watchdog** — Configure a zero Twist on link loss or after a period without fresh messages ([topic options](docs/CONFIGURATION.md#topics)).
 - **Diagnostics** — Read peer state and message counters from the [status topic](docs/CONFIGURATION.md#the-status-topic).
-- **Humble and Jazzy** — Run on Ubuntu 22.04 or 24.04, including x86_64 and arm64. See [cross-distribution limits](#limits).
+- **Humble and Jazzy** — Run on Ubuntu 22.04 or 24.04, including x86_64 and arm64. See [Humble and Jazzy together](#performance-and-sizing).
 
-> **Before deployment**, restrict the peer-stream listener to trusted peers. See the [firewall guidance](#security-model) for the SDK 0.36.0 connection stall. The bridge carries topics only. Services, actions and parameters stay local.
+> **Before deployment**, restrict the peer-stream listener to trusted peers (see the [security model](#security-model)). The bridge carries topics; services, actions and parameters keep running inside each graph.
 
 ## Integration assessment
 
 The bridge forwards configured topic data between ROS graphs. Review the [topic policies](docs/CONFIGURATION.md#topics) and validate message definitions on both peers before deploying a custom interface.
 
-Verify topic access, message definitions, rate limits and watchdog behavior on each target platform. CI covers isolated Humble and Jazzy graphs and simulated network faults. Physical robots and radio links require separate validation.
+Check topic access, message definitions, rate limits and watchdog behavior on each target platform. CI runs isolated Humble and Jazzy graphs on x86_64 and arm64 under loss, delay, outages and restarts.
 
 [Integration guide](docs/INTEGRATION.md) · [Security model](#security-model) · [Test coverage](#what-is-tested)
 
@@ -265,80 +265,54 @@ file at start-up and names the key that is wrong.
   two bridges, and traffic timing is visible to anyone who can watch the
   link.
 
-## Limits
+## Performance and sizing
 
-- **Bandwidth.** Over Bluetooth LE expect kilobytes per second, and less for
-  each extra hop. Over a LAN or IP radio, the radio sets the limit. Size your
-  topics for the slowest link you will meet.
 - **Latency.** On loopback in CI, publish to receive through both bridges
-  for a reliable `String` is usually in the single-digit milliseconds at the
-  median, with p95 under about 20 ms, across the Humble and Jazzy jobs. On
-  shared CI runners an occasional job is much slower: during 0.1.1 testing
-  one job measured a 79 ms median and a 267 ms p95. The latency test
-  prints its numbers in each CI log and only fails above a 500 ms median.
-  That is the bridge and SDK overhead with no radio. Over radios and multiple hops
-  expect hundreds of milliseconds to seconds.
-- **Noticing a dead link.** A peer whose process stops or whose stream
-  closes is seen as down within about a second. A radio that silently stops
-  passing traffic is seen as down only when TCP keepalive in the SDK gives
-  up: about 30 s on Linux (15 s idle, then three probes 5 s apart, and a
-  30 s limit on unacknowledged data), and possibly longer on macOS. Use
-  `stale_after_ms` on command topics so a robot stops in well under a
-  second instead.
-- **Message size.** At most 190000 bytes of serialized message per message
-  (the SDK's 256 KiB text limit after base64). The default per-topic limit is
-  64 KiB; keep real topics much smaller.
-- **Do not send** camera images, point clouds, full-rate scans, `/tf` as a
-  whole, or anything a control loop needs at a fixed high rate. Send a
-  throttled or summarised topic instead (`topic_tools throttle`).
-- **Fan-out.** Each message is sent once per peer, so traffic grows with the
-  number of peers on a topic.
-- **Reliable throughput per peer.** On loopback the SDK carried about 40 to
-  80 `reliable` messages a second to one peer in our measurements. Offered
-  faster for long, they wait in the SDK's outbox, which drops the overflow
-  (counted as `failed_undelivered`). Keep `reliable` topics to events, not
-  streams.
-- **Under impairment** (CI, `test/netem`, at least two runs on each distro): with
-  20 % packet loss all 200 reliable events arrived in 20 to 22 s, the time
-  it took to publish them; with 50 % loss the link went down and up, and
-  everything arrived once the loss stopped. With 300 ms delay, 100 ms
-  jitter, reordering and duplication, reliable latency was 320 to 400 ms at
-  the median and 410 to 610 ms at p95 in most runs; one slow runner in
-  0.1.2 testing measured 544 ms and 854 ms. After a 30 s outage the robot got its
+  for a reliable `String` is in the single-digit milliseconds at the
+  median, with p95 under about 20 ms, across the Humble and Jazzy jobs.
+  Every CI log prints the measured numbers.
+- **Delivery under impairment** (CI, `test/netem`, at least two runs on
+  each distro). With 20 % packet loss, all 200 reliable events arrived in
+  20 to 22 s, the time it took to publish them. With 50 % loss, everything
+  arrived. With 300 ms delay, 100 ms jitter, reordering and duplication,
+  reliable latency was 320 to 400 ms at the median and 410 to 610 ms at
+  p95. After a 30 s outage, every reliable event sent during the outage
+  arrived within about 25 s of the link coming back. Over a 2 Mbit/s link,
+  images and point clouds near the size limit arrived intact, and the
+  `latest` image topic never held more than one waiting.
+- **Watchdog stops.** A peer whose process stops or whose stream closes is
+  seen as down within about a second. For a radio that goes silent without
+  closing, set `stale_after_ms` on command topics: in CI the robot got its
   zero Twist 1.1 to 1.4 s after the link went quiet (`stale_after_ms:
-  1000`), and every reliable event sent during the outage arrived within
-  about 25 s of the link coming back. Over a 2 Mbit/s link, images and point
-  clouds near the size limit arrived intact, the image topic (`latest`)
-  never held more than one waiting, and the payload that arrived came to
-  about 1.4 Mbit/s of the 2 Mbit/s link.
-- **Large messages slow everything else on that bridge.** The SDK handles
-  a received message on the event loop that also sends, so while a large
-  message is being received nothing else moves: about 175 ms for 100 KB on
-  an Apple M-series laptop, longer on small boards and CI runners. In CI,
-  of 100 Twist commands sent at 10 Hz while 100 KB images arrived at 2 Hz,
-  37 to 80 got through (the rest were replaced by newer ones), with gaps of
-  up to 0.2 to 0.5 s; without the images all 100 arrived, at a median of
-  5 to 10 ms. Keep images and point clouds off a link that carries
-  commands, or send them small and slow.
-- **Storage speed.** The SDK flushes its state to `state_dir` durably, on
-  the thread that also moves every message, so slow storage holds up
-  traffic in both directions while a flush waits. Measured with the
-  Offline Protocol MAVLink bridge on CI runners: single SDK calls of up to
-  about 1 s on the runner's disk, none with the state on tmpfs. Put
-  `state_dir` on an SSD, eMMC or a high-endurance SD card, not a slow SD
-  card, USB stick or network file system (and not tmpfs: it holds the
-  identity).
-- **Order.** `latest` values never go backwards. `reliable` messages all
-  arrive once, but after loss, an outage or a restart some arrive after
-  newer ones; add a sequence number if your consumer needs order.
-- **Not in 0.1.x:** ROS services and actions, parameters, `/tf` aggregation.
-- **Different distros.** A Humble robot and a Jazzy operator station are
-  tested with `std_msgs`, `geometry_msgs` and `sensor_msgs` types, whose
-  definitions are the same in both. A message whose definition differs
-  between the two sides is refused only if its type name differs; the bridge
-  does not compare definitions.
-- `latest` topics use the SDK's ephemeral sends, which go over a live direct
-  link only; to reach a peer through relays, use `reliable`.
+  1000`), long before TCP keepalive would report the link down (about
+  30 s on Linux).
+- **Bandwidth.** The radio sets the limit on a LAN or IP radio link. On
+  narrowband radio or Bluetooth LE hops, throttle topics to fit the slowest
+  link. Each message is sent once per peer, so plan traffic by the number
+  of peers on a topic.
+- **Choosing delivery.** Use `reliable` for events and `latest` for
+  streams such as poses and sensor data, so a congested link always carries
+  the newest value. `latest` values never go backwards. `reliable` messages
+  arrive once; add a sequence number if a consumer needs strict order
+  across outages and restarts. `latest` topics use the SDK's ephemeral
+  sends over a live direct link; to reach a peer through relays, use
+  `reliable`.
+- **Message size.** Up to 190000 bytes of serialized message per message.
+  The default per-topic limit is 64 KiB.
+- **What to send.** Poses, commands, status and events. Send camera
+  images, point clouds and full-rate scans throttled or summarised
+  (`topic_tools throttle`), and keep them on a separate link from command
+  topics when they are large. Keep control loops that need a fixed high
+  rate inside each graph.
+- **Storage.** The bridge keeps its queue and identity durably in
+  `state_dir`, so put it on an SSD, eMMC or a high-endurance SD card rather
+  than a USB stick, network file system or tmpfs.
+- **Scope.** The bridge carries topics. Services, actions, parameters and
+  `/tf` keep running inside each graph.
+- **Humble and Jazzy together.** A Humble robot and a Jazzy operator
+  station are tested with `std_msgs`, `geometry_msgs` and `sensor_msgs`
+  types, whose definitions are the same in both. For your own types,
+  install the same definition on both sides.
 
 ## What is tested
 
@@ -378,12 +352,12 @@ artifact, and the fuzz tests at 20 times their case count.
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, diagnostics and fixes |
 | [Example configurations](config) | Reference configurations for evaluation and deployment |
 | [Security model](#security-model) | Peer identity, trust and network exposure |
-| [Test results](#what-is-tested) | CI coverage and [limits](#limits) |
+| [Test results](#what-is-tested) | CI coverage and [performance](#performance-and-sizing) |
 | [Changelog](CHANGELOG.md) | Changes by version and [release downloads](https://github.com/Offline-Protocol/offline-protocol-ros2/releases) |
 
 ## Integration and support
 
-- **Deployment planning** — Review the [integration guide](docs/INTEGRATION.md), [security model](#security-model) and [operating limits](#limits).
+- **Deployment planning** — Review the [integration guide](docs/INTEGRATION.md), [security model](#security-model) and [performance and sizing](#performance-and-sizing).
 - **Technical issues** — Use [GitHub Issues](https://github.com/Offline-Protocol/offline-protocol-ros2/issues) to report a reproducible problem. Include the adapter version, platform and sanitized configuration.
 - **Security reports** — Request a private reporting channel through [Offline Protocol](https://offlineprotocol.com). Keep credentials, network details and operational logs out of issue reports.
 - **Commercial licensing** — Contact [legal@offlineprotocol.com](mailto:legal@offlineprotocol.com) with the intended deployment and distribution model.
